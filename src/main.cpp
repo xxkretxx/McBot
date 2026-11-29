@@ -8,7 +8,9 @@
 #include <esp_system.h>
 #include <time.h>
 
+#include <algorithm>
 #include <map>
+#include <vector>
 
 #include "auth.h"
 #include "mc/bot.h"
@@ -284,11 +286,85 @@ static void hexToUuid(const String& hex, uint8_t out[16]) {
   for (int i = 0; i < 16; i++) out[i] = (uint8_t)strtoul(hex.substring(i * 2, i * 2 + 2).c_str(), nullptr, 16);
 }
 
+// Scan for networks and let the user pick one with the arrows (like Bruce).
+// Returns the SSID; prefixed with \x01 when the network has no password.
+static String pickNetwork() {
+  for (;;) {
+    showMessage("WiFi", "Skanuje sieci...");
+    WiFi.mode(WIFI_STA);
+    WiFi.disconnect();
+    int n = WiFi.scanNetworks();
+    struct Net { String ssid; int rssi; bool open; };
+    std::vector<Net> nets;
+    for (int i = 0; i < n; i++) {
+      String ss = WiFi.SSID(i);
+      if (!ss.length()) continue;
+      bool dup = false;
+      for (auto& x : nets) if (x.ssid == ss) { dup = true; if (WiFi.RSSI(i) > x.rssi) x.rssi = WiFi.RSSI(i); }
+      if (!dup) nets.push_back({ss, WiFi.RSSI(i), WiFi.encryptionType(i) == WIFI_AUTH_OPEN});
+    }
+    WiFi.scanDelete();
+    std::sort(nets.begin(), nets.end(), [](const Net& a, const Net& b) { return a.rssi > b.rssi; });
+    int sel = 0, top = 0;
+    const int rows = 10;
+    int total = (int)nets.size() + 1;  // last entry = type the name by hand
+    bool dirty = true;
+    for (;;) {
+      if (dirty) {
+        canvas.fillScreen(TFT_BLACK);
+        header("Wybierz WiFi (" + String(nets.size()) + ")", rgb(90, 200, 120));
+        if (sel < top) top = sel;
+        if (sel >= top + rows) top = sel - rows + 1;
+        for (int i = top; i < total && i < top + rows; i++) {
+          int y = 13 + (i - top) * 10;
+          bool on = i == sel;
+          if (on) canvas.fillRect(0, y - 1, W, 10, rgb(40, 70, 120));
+          canvas.setTextColor(on ? TFT_WHITE : TFT_LIGHTGREY, on ? rgb(40, 70, 120) : TFT_BLACK);
+          if (i < (int)nets.size()) {
+            const Net& x = nets[i];
+            int bars = x.rssi > -55 ? 4 : x.rssi > -67 ? 3 : x.rssi > -78 ? 2 : 1;
+            String b = String("....").substring(0, 4 - bars);
+            String sig = String("||||").substring(0, bars) + b;
+            canvas.drawString(clip(x.ssid, 30), 2, y);
+            canvas.drawString(sig + (x.open ? " o" : " *"), 196, y);
+          } else {
+            canvas.drawString("[ wpisz nazwe recznie ]", 2, y);
+          }
+        }
+        canvas.setTextColor(rgb(120, 120, 120), TFT_BLACK);
+        canvas.drawString("; . wybor  Enter OK  R skanuj", 2, H - 8);
+        canvas.pushSprite(0, 0);
+        dirty = false;
+      }
+      Keys k = readKeys();
+      if (k.any) {
+        dirty = true;
+        for (size_t i = 0; i < k.chars.length(); i++) {
+          char c = k.chars[i];
+          if (c == ';' || c == ',') sel--;
+          else if (c == '.' || c == '/') sel++;
+          else if (c == 'r' || c == 'R') { sel = -100; break; }
+        }
+        if (sel == -100) break;  // rescan
+        if (sel < 0) sel = total - 1;
+        if (sel >= total) sel = 0;
+        if (k.enter) {
+          if (sel < (int)nets.size()) return nets[sel].open ? String("\x01") + nets[sel].ssid : nets[sel].ssid;
+          return textInput("WiFi", "Wpisz nazwe sieci WiFi:", false);
+        }
+      }
+      delay(10);
+    }
+  }
+}
+
 static bool connectWifi() {
   String ssid = cfgGet("wifi_ssid"), pass = cfgGet("wifi_pass");
   if (!ssid.length()) {
-    ssid = textInput("WiFi", "Wpisz nazwe sieci WiFi:", false);
-    pass = textInput("WiFi", "Haslo do \"" + ssid + "\":", true);
+    ssid = pickNetwork();
+    bool open = ssid.startsWith("\x01");
+    if (open) ssid = ssid.substring(1);
+    pass = open ? String("") : textInput("WiFi", "Haslo do \"" + ssid + "\":", true);
     if (sdOk) {
       saveConfigValue("wifi_ssid", ssid);
       saveConfigValue("wifi_pass", pass);
