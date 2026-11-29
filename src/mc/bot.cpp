@@ -128,6 +128,7 @@ bool Bot::start() {
     return false;
   }
   phase_ = Phase::Handshake;
+  conn_.want = [this](int id, size_t) { return wantPacket(id); };
   Writer hs = pkt(0x00);
   hs.varint(MC_PROTOCOL);
   hs.str(cfg.host);
@@ -174,6 +175,7 @@ void Bot::loop() {
     Reader rd(data.data(), data.size());
     int id = rd.varint();
     if (rd.err) continue;
+    if (onPacket) onPacket((int)phase_, id, data.size());
     handle(id, rd);
     if (!conn_.isOpen()) {
       if (step != Step::Offline) stop(kickReason.empty() ? "Rozlaczono" : kickReason);
@@ -215,6 +217,25 @@ void Bot::handle(int id, Reader& r) {
     case Phase::Config: handleConfig(id, r); break;
     case Phase::Play: handlePlay(id, r); break;
     default: break;
+  }
+}
+
+bool Bot::wantPacket(int id) const {
+  switch (phase_) {
+    case Phase::Config:
+      return id != 0x07 && id != 0x0d;  // registry data and tags are huge and not needed
+    case Phase::Play:
+      switch (id) {
+        case P::C_KEEPALIVE: case P::C_PING: case P::C_LOGIN: case P::C_RESPAWN: case P::C_POSITION:
+        case P::C_CHUNK_BATCH_FINISHED: case P::C_HELD_SLOT: case P::C_OPEN_WINDOW: case P::C_WINDOW_ITEMS:
+        case P::C_SET_SLOT: case P::C_CLOSE_WINDOW: case P::C_KICK: case P::C_SYSTEM_CHAT: case P::C_START_CONFIG:
+        case P::C_ADD_PACK: case P::C_COOKIE_REQ: case P::C_TRANSFER:
+          return true;
+        default:
+          return false;
+      }
+    default:
+      return true;
   }
 }
 

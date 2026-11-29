@@ -100,6 +100,9 @@ static void saveConfigValue(const String& key, const String& value) {
 // Survives a reset (not power-off): tells us at which step the previous run crashed.
 RTC_NOINIT_ATTR static uint32_t g_stageMagic;
 RTC_NOINIT_ATTR static uint32_t g_stage;
+RTC_NOINIT_ATTR static uint32_t g_lastPkt;   // phase<<24 | packet id<<16 ... last handled packet
+RTC_NOINIT_ATTR static uint32_t g_lastLen;
+RTC_NOINIT_ATTR static uint32_t g_minHeap;
 static void stage(uint32_t n) {
   g_stageMagic = 0xC0FFEE42;
   g_stage = n;
@@ -556,7 +559,9 @@ void setup() {
                  rr == ESP_RST_BROWNOUT;
   if (crashed && g_stageMagic == 0xC0FFEE42) {
     showMessage("Poprzednio sie wywalil", String("Etap: ") + stageName(g_stage) + " (" + String(g_stage) + ")",
-                "Powod resetu: " + String((int)rr), "Zrob zdjecie i wyslij :)", "Enter = dalej");
+                "Powod: " + String((int)rr) + " pakiet " + String(g_lastPkt >> 24) + "/0x" + String((g_lastPkt >> 16) & 0xff, HEX) +
+                    " " + String(g_lastLen) + "B",
+                "Wolny RAM min: " + String(g_minHeap / 1024) + " KB", "Zdjecie i wyslij :)  Enter = dalej");
     uint32_t t0 = millis();
     while (!readKeys().enter && millis() - t0 < 60000) delay(20);
   }
@@ -588,6 +593,15 @@ void setup() {
   while (!doAuth()) {
   }
   bot.nowMs = []() { return (uint32_t)millis(); };
+  g_lastPkt = 0;
+  g_lastLen = 0;
+  g_minHeap = ESP.getFreeHeap();
+  bot.onPacket = [](int phase, int id, size_t len) {
+    g_lastPkt = ((uint32_t)phase << 24) | ((uint32_t)(id & 0xff) << 16);
+    g_lastLen = (uint32_t)len;
+    uint32_t h = ESP.getMinFreeHeap();
+    if (h < g_minHeap) g_minHeap = h;
+  };
   bot.sessionJoin = [](const std::string& h, std::string& e) { return auth.sessionJoin(h, e); };
   connectBot();
 }

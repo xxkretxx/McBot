@@ -55,6 +55,8 @@ class Bot {
   // Called during login for premium servers. Must POST to sessionserver.mojang.com/session/minecraft/join.
   std::function<bool(const std::string& serverHash, std::string& err)> sessionJoin;
   std::function<uint32_t()> nowMs;
+  // Called right before each packet is handled (used for crash diagnostics on the device).
+  std::function<void(int phase, int id, size_t len)> onPacket;
 
   bool start();           // connect + login (blocking up to ~10 s for TCP connect)
   void loop();            // call as often as possible
@@ -75,6 +77,7 @@ class Bot {
   uint32_t logVersion = 0;
   const char* stepName() const;
   void addLog(const std::string& s);
+  bool wantPacket(int id) const;
 
  private:
   void handle(int id, Reader& r);

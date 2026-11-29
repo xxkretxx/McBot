@@ -23,8 +23,8 @@
 #endif
 
 // Frames bigger than this are not kept in RAM (chunks etc.) - we only peek at their id.
-static const size_t MAX_FRAME = 48 * 1024;
-static const size_t MAX_UNCOMPRESSED = 96 * 1024;
+static const size_t MAX_FRAME = 32 * 1024;
+static const size_t MAX_UNCOMPRESSED = 64 * 1024;
 
 bool Conn::connectTo(const std::string& host, uint16_t port, std::string& err, int timeoutMs) {
   close();
@@ -210,8 +210,26 @@ int Conn::poll(std::vector<uint8_t>& pkt, int timeoutMs) {
         if (dataLen == 0) {
           pkt.assign(body + br.pos, body + len);
         } else {
-          if ((size_t)dataLen > MAX_UNCOMPRESSED) { skippedPackets++; continue; }
+          // peek at the packet id first - most big packets (tags, commands, chunks...) are not needed
+          uint8_t pre[5];
+          int pr = zlibInflate(body + br.pos, (size_t)len - br.pos, pre, sizeof(pre));
+          if (pr < 1) { err_ = "Blad dekompresji"; close(); return -1; }
+          Reader idr(pre, (size_t)pr);
+          int pid = idr.varint();
+          if ((size_t)dataLen > MAX_UNCOMPRESSED || (want && !idr.err && !want(pid, (size_t)dataLen))) {
+            skippedPackets++;
+            continue;
+          }
+#if __cpp_exceptions
+          try {
+            pkt.resize((size_t)dataLen);
+          } catch (...) {
+            skippedPackets++;
+            continue;
+          }
+#else
           pkt.resize((size_t)dataLen);
+#endif
           int r = zlibInflate(body + br.pos, (size_t)len - br.pos, pkt.data(), pkt.size());
           if (r != dataLen) { err_ = "Blad dekompresji"; close(); return -1; }
         }
