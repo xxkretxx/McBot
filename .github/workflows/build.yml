@@ -10,10 +10,21 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: "3.11"
-      - run: pip install platformio
+      - run: pip install platformio esptool
       - run: pio run -e cardputer
-      - run: cp .pio/build/cardputer/firmware.bin MCBot.bin
+      - name: Pliki .bin (Launcher + pelny do web flashera)
+        run: |
+          B=.pio/build/cardputer
+          cp $B/firmware.bin MCBot.bin
+          APP0=$(find ~/.platformio/packages -name boot_app0.bin | head -1)
+          echo "boot_app0: $APP0"
+          python -m esptool --chip esp32s3 merge-bin -o MCBot-pelny.bin \
+            --flash-mode dio --flash-size 8MB \
+            0x0 $B/bootloader.bin 0x8000 $B/partitions.bin 0xe000 "$APP0" 0x10000 $B/firmware.bin
+          ls -la *.bin
       - uses: actions/upload-artifact@v4
         with:
           name: MCBot-firmware
-          path: MCBot.bin
+          path: |
+            MCBot.bin
+            MCBot-pelny.bin
