@@ -98,6 +98,8 @@ class Bot {
   int seq_ = 0;
   bool spawned_ = false, loadedSent_ = false;
   int pendingClick_ = -1;
+  std::string trace_;  // packet ids seen (debug)
+  uint32_t traceCount_ = 0;
   uint32_t clickAt_ = 0;
   int heldSlot_ = 0;
   double x_ = 0, y_ = 0, z_ = 0;

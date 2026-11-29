@@ -1,6 +1,7 @@
 #include "bot.h"
 
 #include <ctype.h>
+#include <stdio.h>
 #include <string.h>
 
 #include "crypto.h"
@@ -147,6 +148,9 @@ bool Bot::start() {
 }
 
 void Bot::stop(const std::string& why) {
+  if (!trace_.empty()) addLog("[" + std::to_string((int)phase_) + "] " + trace_);
+  trace_.clear();
+  addLog("pominiete paczki: " + std::to_string(conn_.skippedPackets));
   conn_.close();
   if (!why.empty()) {
     kickReason = why;
@@ -176,6 +180,17 @@ void Bot::loop() {
     int id = rd.varint();
     if (rd.err) continue;
     if (onPacket) onPacket((int)phase_, id, data.size());
+    // debug trace of the first packets of each phase (shown on screen)
+    if (phase_ != Phase::Play || traceCount_ < 40) {
+      char b[12];
+      snprintf(b, sizeof(b), "%x ", id);
+      trace_ += b;
+      traceCount_++;
+      if (trace_.size() > 36) {
+        addLog(std::string(phase_ == Phase::Config ? "[C] " : phase_ == Phase::Play ? "[P] " : "[L] ") + trace_);
+        trace_.clear();
+      }
+    }
     handle(id, rd);
     if (!conn_.isOpen()) {
       if (step != Step::Offline) stop(kickReason.empty() ? "Rozlaczono" : kickReason);
@@ -359,6 +374,9 @@ void Bot::handleConfig(int id, Reader& r) {
       break;
     }
     case C::C_FINISH: {
+      addLog("[C] " + trace_ + "| koniec konfig.");
+      trace_.clear();
+      traceCount_ = 0;
       Writer w = pkt(C::S_FINISH);
       conn_.send(w);
       phase_ = Phase::Play;
@@ -415,6 +433,9 @@ void Bot::handleConfig(int id, Reader& r) {
     }
     case C::C_TRANSFER:
       addLog("Serwer chce przeniesienia (transfer) - nieobslugiwane");
+      break;
+    case 0x12:  // show_dialog
+      addLog("Serwer pokazal okno dialogowe (konfig)");
       break;
     default:
       break;  // registry data, tags, feature flags... not needed
