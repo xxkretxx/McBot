@@ -1,0 +1,5 @@
+.pio/
+test/bot_test
+test/test_inflate
+test/test_hash
+test/*.log

@@ -1,0 +1,544 @@
+// MCBot for M5Stack Cardputer / Cardputer ADV
+// Joins a Minecraft Java 26.1.x server with a premium account, opens the server selector,
+// runs a command, shows the GUI on screen so you can pick a slot, and confirms.
+#include <M5Cardputer.h>
+#include <SD.h>
+#include <SPI.h>
+#include <WiFi.h>
+#include <time.h>
+
+#include <map>
+
+#include "auth.h"
+#include "mc/bot.h"
+
+// bigger stack for the loop task (TLS + inflate tables)
+SET_LOOP_TASK_STACK_SIZE(16 * 1024);
+
+// ------------------------------------------------------------------ config
+static const char* CFG_PATH = "/mcbot/config.txt";
+static const char* CFG_TEMPLATE =
+    "# MCBot - ustawienia. Linie z # to komentarze.\n"
+    "wifi_ssid=\n"
+    "wifi_pass=\n"
+    "server=rgmc.pl\n"
+    "# port=0 -> automatycznie (rekord SRV), tak jak robi gra\n"
+    "port=0\n"
+    "# 1 = po wejsciu wykonaj scenariusz ponizej, 0 = tylko wejdz\n"
+    "script=1\n"
+    "# sloty liczone od 1, tak jak w grze (lewy gorny = 1)\n"
+    "hotbar_slot=5\n"
+    "selector_slot=11\n"
+    "command=dzialka praca\n"
+    "confirm_text=Podejmij\n"
+    "confirm_slot=12\n"
+    "# opoznienia w sekundach\n"
+    "join_delay=4\n"
+    "switch_delay=6\n"
+    "# 1 = po rozlaczeniu wejdz ponownie po 30 s\n"
+    "auto_reconnect=0\n"
+    "# 1 = nie sprawdzaj certyfikatow HTTPS (tylko gdy logowanie nie dziala)\n"
+    "tls_insecure=0\n";
+
+static std::map<String, String> cfg;
+
+static String cfgGet(const char* k, const char* def = "") {
+  auto it = cfg.find(k);
+  return it == cfg.end() ? String(def) : it->second;
+}
+
+static bool loadConfig() {
+  File f = SD.open(CFG_PATH, FILE_READ);
+  if (!f) return false;
+  while (f.available()) {
+    String line = f.readStringUntil('\n');
+    line.trim();
+    if (!line.length() || line[0] == '#') continue;
+    int eq = line.indexOf('=');
+    if (eq < 0) continue;
+    String k = line.substring(0, eq), v = line.substring(eq + 1);
+    k.trim();
+    v.trim();
+    cfg[k] = v;
+  }
+  f.close();
+  return true;
+}
+
+static void saveConfigValue(const String& key, const String& value) {
+  // rewrite the file, replacing (or appending) one key - other lines stay as they are
+  String out;
+  bool done = false;
+  File f = SD.open(CFG_PATH, FILE_READ);
+  if (f) {
+    while (f.available()) {
+      String line = f.readStringUntil('\n');
+      String t = line;
+      t.trim();
+      if (!done && t.startsWith(key + "=")) {
+        out += key + "=" + value + "\n";
+        done = true;
+      } else {
+        out += line + "\n";
+      }
+    }
+    f.close();
+  }
+  if (!done) out += key + "=" + value + "\n";
+  f = SD.open(CFG_PATH, FILE_WRITE);
+  if (f) {
+    f.print(out);
+    f.close();
+  }
+  cfg[key] = value;
+}
+
+// ------------------------------------------------------------------ display helpers
+static M5Canvas canvas(&M5Cardputer.Display);
+static const int W = 240, H = 135;
+
+// UTF-8 -> ASCII for the built-in font (Polish letters lose their tails, symbols are dropped).
+static String disp(const std::string& s) {
+  String o;
+  for (size_t i = 0; i < s.size(); i++) {
+    unsigned char c = (unsigned char)s[i];
+    if (c < 0x80) {
+      if (c >= 0x20) o += (char)c;
+      continue;
+    }
+    unsigned cp = 0;
+    int extra = 0;
+    if ((c & 0xE0) == 0xC0) { cp = c & 0x1F; extra = 1; }
+    else if ((c & 0xF0) == 0xE0) { cp = c & 0x0F; extra = 2; }
+    else if ((c & 0xF8) == 0xF0) { cp = c & 0x07; extra = 3; }
+    for (int k = 0; k < extra && i + 1 < s.size(); k++) cp = (cp << 6) | ((unsigned char)s[++i] & 0x3F);
+    switch (cp) {
+      case 0x105: o += 'a'; break; case 0x104: o += 'A'; break;
+      case 0x107: o += 'c'; break; case 0x106: o += 'C'; break;
+      case 0x119: o += 'e'; break; case 0x118: o += 'E'; break;
+      case 0x142: o += 'l'; break; case 0x141: o += 'L'; break;
+      case 0x144: o += 'n'; break; case 0x143: o += 'N'; break;
+      case 0xF3: o += 'o'; break; case 0xD3: o += 'O'; break;
+      case 0x15B: o += 's'; break; case 0x15A: o += 'S'; break;
+      case 0x17A: case 0x17C: o += 'z'; break; case 0x179: case 0x17B: o += 'Z'; break;
+      case 0x2714: case 0x2713: o += 'v'; break;        // check marks
+      case 0x2B50: case 0x2605: o += '*'; break;        // stars
+      case 0xBB: o += ">>"; break; case 0xAB: o += "<<"; break;
+      case 0x2022: case 0xB7: o += '-'; break;
+      default: break;
+    }
+  }
+  o.trim();
+  return o;
+}
+
+static String clip(const String& s, int maxChars) {
+  if ((int)s.length() <= maxChars) return s;
+  return s.substring(0, maxChars - 1) + "~";
+}
+
+static uint16_t rgb(uint8_t r, uint8_t g, uint8_t b) { return M5Cardputer.Display.color565(r, g, b); }
+
+static uint16_t itemColor(const Item& it) {
+  if (it.id == -1) return rgb(40, 40, 48);
+  if (it.id == -2) return rgb(90, 90, 90);
+  String n = itemRegistryName(it.id);
+  struct C { const char* p; uint8_t r, g, b; };
+  static const C colors[] = {
+      {"light_blue", 90, 170, 230}, {"light_gray", 160, 160, 160}, {"white", 235, 235, 235},
+      {"orange", 240, 130, 30},     {"magenta", 200, 70, 190},     {"yellow", 245, 215, 40},
+      {"lime", 110, 210, 40},       {"pink", 240, 140, 170},       {"gray", 85, 85, 90},
+      {"cyan", 30, 150, 160},       {"purple", 130, 50, 180},      {"blue", 50, 60, 170},
+      {"brown", 120, 80, 45},       {"green", 70, 110, 30},        {"red", 190, 40, 40},
+      {"black", 25, 25, 30},
+  };
+  for (auto& c : colors)
+    if (n.startsWith(c.p)) return rgb(c.r, c.g, c.b);
+  if (n.indexOf("diamond") >= 0) return rgb(80, 220, 210);
+  if (n.indexOf("gold") >= 0) return rgb(235, 190, 40);
+  if (n.indexOf("iron") >= 0 || n.indexOf("stone") >= 0) return rgb(140, 140, 140);
+  if (n.indexOf("grass") >= 0) return rgb(80, 150, 60);
+  if (n == "barrier") return rgb(220, 30, 30);
+  if (n.indexOf("bed") >= 0) return rgb(170, 40, 40);
+  if (n.indexOf("apple") >= 0) return rgb(230, 180, 40);
+  if (n.indexOf("compass") >= 0 || n.indexOf("clock") >= 0) return rgb(200, 200, 210);
+  return rgb(150, 120, 190);
+}
+
+static void header(const String& left, uint16_t bg) {
+  canvas.fillRect(0, 0, W, 11, bg);
+  canvas.setTextColor(TFT_BLACK, bg);
+  canvas.drawString(clip(left, 39), 2, 2);
+}
+
+static void showMessage(const String& title, const String& l1, const String& l2 = "", const String& l3 = "",
+                        const String& l4 = "") {
+  canvas.fillScreen(TFT_BLACK);
+  header(title, rgb(90, 200, 120));
+  canvas.setTextColor(TFT_WHITE, TFT_BLACK);
+  int y = 20;
+  for (const String* s : {&l1, &l2, &l3, &l4}) {
+    String t = *s;
+    while (t.length()) {
+      canvas.drawString(t.substring(0, 39), 2, y);
+      t = t.length() > 39 ? t.substring(39) : "";
+      y += 11;
+    }
+    y += 3;
+  }
+  canvas.pushSprite(0, 0);
+}
+
+// ------------------------------------------------------------------ keyboard
+struct Keys {
+  String chars;
+  bool enter = false, del = false, tab = false, esc = false, any = false;
+};
+
+static Keys readKeys() {
+  Keys k;
+  M5Cardputer.update();
+  if (M5Cardputer.Keyboard.isChange() && M5Cardputer.Keyboard.isPressed()) {
+    auto st = M5Cardputer.Keyboard.keysState();
+    for (auto c : st.word) {
+      if (c == '`') k.esc = true;
+      else k.chars += c;
+    }
+    k.enter = st.enter;
+    k.del = st.del;
+    k.tab = st.tab;
+    k.any = true;
+  }
+  return k;
+}
+
+static String textInput(const String& title, const String& hint, bool hidden) {
+  String val;
+  bool dirty = true;
+  for (;;) {
+    Keys k = readKeys();
+    if (k.any) {
+      val += k.chars;
+      if (k.del && val.length()) val.remove(val.length() - 1);
+      if (k.enter) return val;
+      dirty = true;
+    }
+    if (dirty) {
+      String shown = val;
+      if (hidden && val.length()) {
+        shown = "";
+        for (size_t i = 0; i + 1 < val.length(); i++) shown += '*';
+        shown += val[val.length() - 1];
+      }
+      showMessage(title, hint, "> " + shown + "_", "", "Enter = OK, Del = usun");
+      dirty = false;
+    }
+    delay(10);
+  }
+}
+
+// ------------------------------------------------------------------ app
+static McAuth auth;
+static Bot bot;
+static bool sdOk = false;
+static int sel = 0;              // cursor in GUI
+static uint32_t selWinVersion = 0;
+static String input;             // command line
+static uint32_t lastDraw = 0, lastLogVer = 0, lastWinVer = 0, offlineSince = 0;
+static Step lastStep = Step::Offline;
+static String lastStatus;
+static bool needRedraw = true;
+static String numBuf;
+static uint32_t numAt = 0;
+
+static void hexToUuid(const String& hex, uint8_t out[16]) {
+  for (int i = 0; i < 16; i++) out[i] = (uint8_t)strtoul(hex.substring(i * 2, i * 2 + 2).c_str(), nullptr, 16);
+}
+
+static bool connectWifi() {
+  String ssid = cfgGet("wifi_ssid"), pass = cfgGet("wifi_pass");
+  if (!ssid.length()) {
+    ssid = textInput("WiFi", "Wpisz nazwe sieci WiFi:", false);
+    pass = textInput("WiFi", "Haslo do \"" + ssid + "\":", true);
+    if (sdOk) {
+      saveConfigValue("wifi_ssid", ssid);
+      saveConfigValue("wifi_pass", pass);
+    }
+  }
+  WiFi.mode(WIFI_STA);
+  WiFi.begin(ssid.c_str(), pass.c_str());
+  uint32_t t = millis();
+  while (WiFi.status() != WL_CONNECTED) {
+    showMessage("WiFi", "Lacze z " + ssid + " ...", String((millis() - t) / 1000) + " s", "",
+                "Esc = zmien siec");
+    Keys k = readKeys();
+    if (k.esc || millis() - t > 25000) {
+      WiFi.disconnect();
+      if (sdOk) saveConfigValue("wifi_ssid", "");
+      showMessage("WiFi", "Nie udalo sie polaczyc.", "Restart za 3 s - wpiszesz siec od nowa.");
+      delay(3000);
+      ESP.restart();
+    }
+    delay(200);
+  }
+  configTime(0, 0, "pool.ntp.org", "time.google.com");
+  t = millis();
+  while (time(nullptr) < 1700000000 && millis() - t < 15000) {
+    showMessage("WiFi", "Polaczono: " + WiFi.localIP().toString(), "Synchronizuje zegar...");
+    delay(250);
+  }
+  return true;
+}
+
+static bool doAuth() {
+  auth.insecureTls = cfgGet("tls_insecure", "0") == "1";
+  auth.onStatus = [](const String& m) { showMessage("Konto Microsoft", m); };
+  auth.onCode = [](const String& code, const String& url) {
+    canvas.fillScreen(TFT_BLACK);
+    header("Zaloguj konto Microsoft", rgb(90, 200, 120));
+    canvas.setTextColor(TFT_WHITE, TFT_BLACK);
+    canvas.drawString("Na telefonie wejdz na:", 4, 18);
+    canvas.setTextColor(TFT_YELLOW, TFT_BLACK);
+    canvas.drawString("microsoft.com/link", 4, 31);
+    canvas.setTextColor(TFT_WHITE, TFT_BLACK);
+    canvas.drawString("i wpisz kod:", 4, 46);
+    canvas.setTextSize(3);
+    canvas.setTextColor(TFT_GREEN, TFT_BLACK);
+    canvas.drawString(code, 4, 60);
+    canvas.setTextSize(1);
+    canvas.setTextColor(TFT_LIGHTGREY, TFT_BLACK);
+    canvas.drawString("Zaloguj sie kontem z Minecraftem.", 4, 96);
+    canvas.drawString("Robisz to tylko raz.  Esc = anuluj", 4, 108);
+    canvas.pushSprite(0, 0);
+  };
+  auth.keepWaiting = []() { return !readKeys().esc; };
+  String err;
+  if (!auth.ensure(err)) {
+    showMessage("Blad logowania", err, "", "Enter = sprobuj ponownie", "Del = zapomnij konto");
+    for (;;) {
+      Keys k = readKeys();
+      if (k.enter) return false;
+      if (k.del) {
+        auth.forget();
+        return false;
+      }
+      delay(20);
+    }
+  }
+  return true;
+}
+
+static void configureBot() {
+  BotConfig& c = bot.cfg;
+  c.host = cfgGet("server", "rgmc.pl").c_str();
+  c.port = (uint16_t)cfgGet("port", "0").toInt();
+  c.dnsServer = WiFi.dnsIP().toString().c_str();
+  c.username = auth.acc.name.c_str();
+  hexToUuid(auth.acc.uuid, c.uuid);
+  c.online = true;
+  c.scriptEnabled = cfgGet("script", "1") == "1";
+  c.hotbarSlot = cfgGet("hotbar_slot", "5").toInt();
+  c.selectorSlot = cfgGet("selector_slot", "11").toInt();
+  c.command = cfgGet("command", "dzialka praca").c_str();
+  c.confirmText = cfgGet("confirm_text", "Podejmij").c_str();
+  c.confirmSlot = cfgGet("confirm_slot", "12").toInt();
+  c.joinDelayMs = (uint32_t)(cfgGet("join_delay", "4").toFloat() * 1000);
+  c.switchDelayMs = (uint32_t)(cfgGet("switch_delay", "6").toFloat() * 1000);
+}
+
+static void connectBot() {
+  String err;
+  while (!auth.ensure(err)) {
+    if (!doAuth()) continue;
+  }
+  configureBot();
+  showMessage("MCBot", "Lacze z " + String(bot.cfg.host.c_str()) + " ...", "Konto: " + auth.acc.name);
+  bot.start();
+  needRedraw = true;
+}
+
+static void drawWindow() {
+  const WindowView& w = bot.win;
+  canvas.fillScreen(TFT_BLACK);
+  bool pick = bot.step == Step::UserPick || bot.step == Step::ConfirmPick;
+  header(disp(w.title) + (pick ? "  <wybierz>" : ""), pick ? rgb(255, 200, 60) : rgb(120, 170, 255));
+  int slots = w.containerSlots;
+  int rows = w.rows ? w.rows : (slots + 8) / 9;
+  if (rows > 6) rows = 6;
+  if (rows < 1) rows = 1;
+  int cw = 26, ch = rows <= 4 ? 17 : 14;
+  int gx = (W - 9 * cw) / 2, gy = 13;
+  if (sel >= slots) sel = slots - 1;
+  if (sel < 0) sel = 0;
+  for (int i = 0; i < rows * 9 && i < slots; i++) {
+    int x = gx + (i % 9) * cw, y = gy + (i / 9) * ch;
+    const Item& it = i < (int)w.items.size() ? w.items[i] : Item();
+    canvas.fillRect(x + 1, y + 1, cw - 2, ch - 2, itemColor(it));
+    if (!it.empty() && it.id != -2) {
+      String nm = disp(itemDisplayName(it));
+      if (nm.length()) {
+        canvas.setTextColor(TFT_BLACK);
+        canvas.drawString(nm.substring(0, 1), x + 3, y + (ch - 8) / 2);
+      }
+    }
+    if (i == sel) {
+      canvas.drawRect(x, y, cw, ch, TFT_WHITE);
+      canvas.drawRect(x + 1, y + 1, cw - 2, ch - 2, TFT_WHITE);
+    }
+  }
+  int iy = gy + rows * ch + 2;
+  const Item& s = sel < (int)w.items.size() ? w.items[sel] : Item();
+  canvas.setTextColor(TFT_YELLOW, TFT_BLACK);
+  String nm = s.empty() ? String("(pusto)") : disp(itemDisplayName(s));
+  canvas.drawString(clip("#" + String(sel + 1) + " " + nm, 39), 2, iy);
+  canvas.setTextColor(TFT_LIGHTGREY, TFT_BLACK);
+  int ly = iy + 9;
+  for (size_t i = 0; i < s.lore.size() && ly < H - 9; i++, ly += 9) canvas.drawString(clip(disp(s.lore[i]), 39), 2, ly);
+  canvas.setTextColor(rgb(120, 120, 120), TFT_BLACK);
+  String help = numBuf.length() ? ("slot: " + numBuf) : String(";.,/ ruch  Enter klik  Esc zamknij");
+  canvas.drawString(help, 2, H - 8);
+  canvas.pushSprite(0, 0);
+}
+
+static void drawMain() {
+  canvas.fillScreen(TFT_BLACK);
+  uint16_t hc = bot.connected() ? rgb(90, 200, 120) : rgb(230, 90, 90);
+  header(String(bot.stepName()) + " | " + auth.acc.name, hc);
+  canvas.setTextColor(TFT_YELLOW, TFT_BLACK);
+  canvas.drawString(clip(disp(bot.status), 39), 2, 14);
+  canvas.setTextColor(TFT_WHITE, TFT_BLACK);
+  // last log lines, wrapped
+  std::vector<String> lines;
+  for (auto& l : bot.log) {
+    String t = disp(l);
+    while (t.length() > 39) {
+      lines.push_back(t.substring(0, 39));
+      t = t.substring(39);
+    }
+    if (t.length()) lines.push_back(t);
+  }
+  int maxLines = 10;
+  int start = lines.size() > (size_t)maxLines ? lines.size() - maxLines : 0;
+  int y = 25;
+  for (size_t i = start; i < lines.size(); i++, y += 9) canvas.drawString(lines[i], 2, y);
+  canvas.fillRect(0, H - 11, W, 11, rgb(30, 30, 40));
+  canvas.setTextColor(TFT_CYAN, rgb(30, 30, 40));
+  if (!bot.connected()) canvas.drawString("Enter = polacz ponownie", 2, H - 9);
+  else if (input.length()) canvas.drawString(clip("/" + input + "_", 39), 2, H - 9);
+  else canvas.drawString("pisz komende + Enter, Tab = skrypt", 2, H - 9);
+  canvas.pushSprite(0, 0);
+}
+
+void setup() {
+  auto mcfg = M5.config();
+  M5Cardputer.begin(mcfg, true);
+  M5Cardputer.Display.setRotation(1);
+  M5Cardputer.Display.setBrightness(80);
+  canvas.setColorDepth(8);
+  canvas.createSprite(W, H);
+  canvas.setTextSize(1);
+
+  showMessage("MCBot", "Start...");
+  SPI.begin(40, 39, 14, 12);
+  sdOk = SD.begin(12, SPI, 25000000);
+  if (sdOk) {
+    SD.mkdir("/mcbot");  // only our own folder; nothing else on the card is touched
+    if (!loadConfig()) {
+      File f = SD.open(CFG_PATH, FILE_WRITE);
+      if (f) {
+        f.print(CFG_TEMPLATE);
+        f.close();
+      }
+      loadConfig();
+    }
+    auth.load();
+  } else {
+    showMessage("MCBot", "Brak karty SD - ustawienia nie", "zostana zapamietane.", "", "Enter = dalej");
+    while (!readKeys().enter) delay(20);
+  }
+
+  connectWifi();
+  while (!doAuth()) {
+  }
+  bot.nowMs = []() { return (uint32_t)millis(); };
+  bot.sessionJoin = [](const std::string& h, std::string& e) { return auth.sessionJoin(h, e); };
+  connectBot();
+}
+
+void loop() {
+  Keys k = readKeys();
+  bot.loop();
+  bool winOpen = bot.win.id > 0 && bot.win.ready;
+
+  if (bot.win.version / 1000 != selWinVersion) {  // a new window was opened -> reset cursor
+    selWinVersion = bot.win.version / 1000;
+    sel = 0;
+    numBuf = "";
+  }
+
+  if (k.any) {
+    needRedraw = true;
+    if (winOpen) {
+      int slots = bot.win.containerSlots;
+      for (size_t i = 0; i < k.chars.length(); i++) {
+        char c = k.chars[i];
+        if (c == ';') sel -= 9;
+        else if (c == '.') sel += 9;
+        else if (c == ',') sel -= 1;
+        else if (c == '/') sel += 1;
+        else if (c >= '0' && c <= '9') {
+          if (millis() - numAt > 1500) numBuf = "";
+          numBuf += c;
+          numAt = millis();
+          int n = numBuf.toInt();
+          if (n >= 1 && n <= slots) sel = n - 1;
+        }
+      }
+      if (sel < 0) sel = 0;
+      if (sel >= slots) sel = slots - 1;
+      if (k.enter) {
+        numBuf = "";
+        bot.userClick(sel);
+      }
+      if (k.esc) bot.userCloseWindow();
+    } else if (!bot.connected()) {
+      if (k.enter) connectBot();
+    } else {
+      for (size_t i = 0; i < k.chars.length(); i++)
+        if (!(input.length() == 0 && k.chars[i] == '/')) input += k.chars[i];
+      if (k.del && input.length()) input.remove(input.length() - 1);
+      if (k.esc) input = "";
+      if (k.enter && input.length()) {
+        bot.sendCommand(input.c_str());
+        input = "";
+      }
+      if (k.tab) bot.restartScript();
+    }
+  }
+
+  // auto reconnect
+  if (!bot.connected()) {
+    if (!offlineSince) offlineSince = millis();
+    if (cfgGet("auto_reconnect", "0") == "1" && millis() - offlineSince > 30000) {
+      offlineSince = 0;
+      connectBot();
+    }
+  } else {
+    offlineSince = 0;
+  }
+
+  if (bot.logVersion != lastLogVer || bot.win.version != lastWinVer || bot.step != lastStep ||
+      lastStatus != bot.status.c_str()) {
+    lastLogVer = bot.logVersion;
+    lastWinVer = bot.win.version;
+    lastStep = bot.step;
+    lastStatus = bot.status.c_str();
+    needRedraw = true;
+  }
+  if (needRedraw && millis() - lastDraw > 60) {
+    lastDraw = millis();
+    needRedraw = false;
+    if (bot.win.id > 0 && bot.win.ready) drawWindow();
+    else drawMain();
+  }
+}
