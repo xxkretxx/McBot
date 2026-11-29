@@ -121,7 +121,9 @@ static const char* stageName(uint32_t n) {
 static SPIClass sdSpi(HSPI);
 
 // ------------------------------------------------------------------ display helpers
-static M5Canvas canvas(&M5Cardputer.Display);
+// NOTE: must point at M5.Display, not M5Cardputer.Display - the latter is a reference member that is not
+// initialised yet when this global is constructed (static init order), which crashed on the first draw.
+static M5Canvas canvas(&M5.Display);
 static const int W = 240, H = 135;
 
 // UTF-8 -> ASCII for the built-in font (Polish letters lose their tails, symbols are dropped).
@@ -466,6 +468,7 @@ void setup() {
   M5Cardputer.Display.setBrightness(80);
   canvas.setColorDepth(8);
   canvas.createSprite(W, H);
+  if (!canvas.getBuffer()) M5.Display.fillScreen(TFT_RED);  // out of RAM - should never happen
   canvas.setTextSize(1);
 
   esp_reset_reason_t rr = esp_reset_reason();
