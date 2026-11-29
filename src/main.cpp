@@ -464,7 +464,11 @@ static void drawMain() {
 void setup() {
   auto mcfg = M5.config();
   M5Cardputer.begin(mcfg, true);
-  M5Cardputer.Display.setRotation(1);
+  // Landscape: Cardputer normally uses rotation 1; if the panel reports portrait, try the others.
+  for (int r : {1, 3, 0, 2}) {
+    M5.Display.setRotation(r);
+    if (M5.Display.width() > M5.Display.height()) break;
+  }
   M5Cardputer.Display.setBrightness(80);
   canvas.setColorDepth(8);
   canvas.createSprite(W, H);
@@ -481,7 +485,7 @@ void setup() {
     while (!readKeys().enter && millis() - t0 < 60000) delay(20);
   }
   stage(1);
-  showMessage("MCBot", "Start...");
+  showMessage("MCBot", "Start...", "Plytka: " + String((int)M5.getBoard()) + "  ekran: " + String(M5.Display.width()) + "x" + String(M5.Display.height()) + " r" + String(M5.Display.getRotation()));
   stage(2);
   sdSpi.begin(40, 39, 14, 12);
   sdOk = SD.begin(12, sdSpi, 20000000);
