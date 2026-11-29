@@ -5,6 +5,7 @@
 #include <SD.h>
 #include <SPI.h>
 #include <WiFi.h>
+#include <esp_system.h>
 #include <time.h>
 
 #include <map>
@@ -92,6 +93,32 @@ static void saveConfigValue(const String& key, const String& value) {
   }
   cfg[key] = value;
 }
+
+// ------------------------------------------------------------------ crash diagnostics
+// Survives a reset (not power-off): tells us at which step the previous run crashed.
+RTC_NOINIT_ATTR static uint32_t g_stageMagic;
+RTC_NOINIT_ATTR static uint32_t g_stage;
+static void stage(uint32_t n) {
+  g_stageMagic = 0xC0FFEE42;
+  g_stage = n;
+}
+static const char* stageName(uint32_t n) {
+  switch (n) {
+    case 1: return "ekran";
+    case 2: return "karta SD";
+    case 3: return "config";
+    case 4: return "WiFi";
+    case 5: return "zegar (NTP)";
+    case 6: return "logowanie Microsoft";
+    case 7: return "laczenie z serwerem";
+    case 8: return "dzialanie bota";
+    default: return "?";
+  }
+}
+
+// SD card has its own SPI bus (SPI3/HSPI). The display uses SPI2 (= default "SPI" on ESP32-S3),
+// so the SD card must NOT use the global SPI object.
+static SPIClass sdSpi(HSPI);
 
 // ------------------------------------------------------------------ display helpers
 static M5Canvas canvas(&M5Cardputer.Display);
@@ -281,6 +308,7 @@ static bool connectWifi() {
     }
     delay(200);
   }
+  stage(5);
   configTime(0, 0, "pool.ntp.org", "time.google.com");
   t = millis();
   while (time(nullptr) < 1700000000 && millis() - t < 15000) {
@@ -352,8 +380,10 @@ static void connectBot() {
     if (!doAuth()) continue;
   }
   configureBot();
+  stage(7);
   showMessage("MCBot", "Lacze z " + String(bot.cfg.host.c_str()) + " ...", "Konto: " + auth.acc.name);
   bot.start();
+  stage(8);
   needRedraw = true;
 }
 
@@ -438,9 +468,21 @@ void setup() {
   canvas.createSprite(W, H);
   canvas.setTextSize(1);
 
+  esp_reset_reason_t rr = esp_reset_reason();
+  bool crashed = rr == ESP_RST_PANIC || rr == ESP_RST_INT_WDT || rr == ESP_RST_TASK_WDT || rr == ESP_RST_WDT ||
+                 rr == ESP_RST_BROWNOUT;
+  if (crashed && g_stageMagic == 0xC0FFEE42) {
+    showMessage("Poprzednio sie wywalil", String("Etap: ") + stageName(g_stage) + " (" + String(g_stage) + ")",
+                "Powod resetu: " + String((int)rr), "Zrob zdjecie i wyslij :)", "Enter = dalej");
+    uint32_t t0 = millis();
+    while (!readKeys().enter && millis() - t0 < 60000) delay(20);
+  }
+  stage(1);
   showMessage("MCBot", "Start...");
-  SPI.begin(40, 39, 14, 12);
-  sdOk = SD.begin(12, SPI, 25000000);
+  stage(2);
+  sdSpi.begin(40, 39, 14, 12);
+  sdOk = SD.begin(12, sdSpi, 20000000);
+  stage(3);
   if (sdOk) {
     SD.mkdir("/mcbot");  // only our own folder; nothing else on the card is touched
     if (!loadConfig()) {
@@ -457,7 +499,9 @@ void setup() {
     while (!readKeys().enter) delay(20);
   }
 
+  stage(4);
   connectWifi();
+  stage(6);
   while (!doAuth()) {
   }
   bot.nowMs = []() { return (uint32_t)millis(); };
