@@ -35,6 +35,12 @@ static const char* CFG_TEMPLATE =
     "command=dzialka praca\n"
     "confirm_text=Podejmij\n"
     "confirm_slot=12\n"
+    "# 1 = bot sam bierze pierwsza wolna (zielona) prace, 0 = Ty wybierasz na ekranie\n"
+    "auto_job=1\n"
+    "# ulubiona praca (slot), brana jesli wolna; 0 = obojetnie\n"
+    "job_slot=0\n"
+    "# przedmiot oznaczajacy wolna prace\n"
+    "free_item=lime_wool,green_wool\n"
     "# opoznienia w sekundach\n"
     "join_delay=4\n"
     "switch_delay=6\n"
@@ -455,6 +461,9 @@ static void configureBot() {
   c.confirmSlot = cfgGet("confirm_slot", "12").toInt();
   c.joinDelayMs = (uint32_t)(cfgGet("join_delay", "4").toFloat() * 1000);
   c.switchDelayMs = (uint32_t)(cfgGet("switch_delay", "6").toFloat() * 1000);
+  c.autoJob = cfgGet("auto_job", "1") == "1";
+  c.preferredJob = cfgGet("job_slot", "0").toInt();
+  c.freeItems = cfgGet("free_item", "lime_wool,green_wool").c_str();
 }
 
 // interactive=false is used by auto-reconnect: never blocks on an error screen, just tries again later.
@@ -479,7 +488,6 @@ static bool connectBot(bool interactive = true) {
     return false;
   }
   configureBot();
-  bot.cfg.skipJob = bot.jobTaken;
   stage(7);
   showMessage("MCBot", "Lacze z " + String(bot.cfg.host.c_str()) + " ...", "Konto: " + auth.acc.name);
   bool ok = bot.start();
@@ -641,6 +649,11 @@ void loop() {
     numBuf = "";
   }
 
+  if (k.any && bot.autoPickPending()) {  // any key during the 2 s countdown = choose yourself
+    bot.cancelAutoPick();
+    k = Keys();
+    needRedraw = true;
+  }
   if (k.any) {
     needRedraw = true;
     if (winOpen) {

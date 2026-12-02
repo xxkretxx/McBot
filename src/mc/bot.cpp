@@ -71,6 +71,7 @@ const char* Bot::stepName() const {
     case Step::UserPick: return "WYBIERZ PRACE";
     case Step::WaitConfirm: return "Potwierdzenie";
     case Step::ConfirmPick: return "WYBIERZ";
+    case Step::RetryWait: return "Ponawiam";
     case Step::Done: return "Gotowe";
   }
   return "?";
@@ -221,6 +222,7 @@ void Bot::loop() {
   if (pendingClick_ >= 0 && (int32_t)(now - clickAt_) >= 0) {
     int s = pendingClick_;
     pendingClick_ = -1;
+    autoPick_ = false;
     clickSlot(s);
   }
   scriptTick(now);
@@ -662,6 +664,45 @@ void Bot::sendCommand(std::string cmd) {
   addLog("> /" + cmd);
 }
 
+int Bot::findFreeJob() const {
+  auto isFree = [this](int i) {
+    if (i < 0 || i >= win.containerSlots || i >= (int)win.items.size()) return false;
+    const Item& it = win.items[(size_t)i];
+    if (it.empty() || it.id < 0) return false;
+    std::string n = itemRegistryName(it.id);
+    size_t st = 0;
+    while (st <= cfg.freeItems.size()) {
+      size_t e = cfg.freeItems.find(',', st);
+      if (e == std::string::npos) e = cfg.freeItems.size();
+      std::string w = cfg.freeItems.substr(st, e - st);
+      while (!w.empty() && w[0] == ' ') w.erase(0, 1);
+      while (!w.empty() && w.back() == ' ') w.pop_back();
+      if (!w.empty() && n == w) return true;
+      st = e + 1;
+    }
+    return false;
+  };
+  if (isFree(cfg.preferredJob - 1)) return cfg.preferredJob - 1;
+  for (int i = 0; i < win.containerSlots; i++)
+    if (isFree(i)) return i;
+  return -1;
+}
+
+void Bot::retryJobs(uint32_t delayMs, const std::string& why) {
+  retryAt_ = nowMs() + delayMs;
+  setStep(Step::RetryWait);
+  status = why + " - ponawiam za " + std::to_string(delayMs / 1000) + " s";
+  addLog(status);
+}
+
+void Bot::cancelAutoPick() {
+  if (!autoPick_) return;
+  autoPick_ = false;
+  pendingClick_ = -1;
+  setStep(Step::UserPick);
+  status = "Wybierz prace strzalkami + Enter";
+}
+
 void Bot::restartScript() {
   if (phase_ != Phase::Play || !spawned_) return;
   retries_ = 0;
@@ -682,10 +723,27 @@ void Bot::onWindowReady() {
       }
       break;
     }
-    case Step::WaitJobs:
-      setStep(Step::UserPick);
-      status = "Wybierz prace strzalkami + Enter";
+    case Step::WaitJobs: {
+      if (!cfg.autoJob) {
+        setStep(Step::UserPick);
+        status = "Wybierz prace strzalkami + Enter";
+        break;
+      }
+      int a = findFreeJob();
+      if (a < 0) {
+        userCloseWindow();
+        retryJobs(30000, "Brak wolnych (zielonych) prac");
+        break;
+      }
+      pendingClick_ = a;
+      clickAt_ = now + 600;
+      autoPick_ = true;
+      jobAttempts_++;
+      setStep(Step::WaitConfirm, 8000);
+      status = "Biore prace ze slotu " + std::to_string(a + 1);
+      addLog(status);
       break;
+    }
     case Step::WaitConfirm: {
       if (openCount_ <= clickedOpenCount_) break;  // just a refresh of the old window
       std::string want = lowerAscii(cfg.confirmText);
@@ -696,7 +754,15 @@ void Bot::onWindowReady() {
           break;
         }
       }
-      if (found < 0) {
+      bool looksLikeConfirm = lowerAscii(win.title).find("potwierdz") != std::string::npos;
+      if (found < 0 && !looksLikeConfirm && findFreeJob() >= 0) {
+        // we got the job list again instead of the confirmation -> the job was taken, try another one
+        addLog("Praca zajeta - probuje inna");
+        setStep(Step::WaitJobs);
+        onWindowReady();
+        break;
+      }
+      if (found < 0 && looksLikeConfirm) {
         int s = cfg.confirmSlot - 1;
         if (s >= 0 && s < win.containerSlots && s < (int)win.items.size() && !win.items[(size_t)s].empty()) found = s;
       }
@@ -705,6 +771,7 @@ void Bot::onWindowReady() {
         clickAt_ = now + 700;
         setStep(Step::Done);
         jobTaken = true;
+        jobAttempts_ = 0;
         status = "Podejmuje prace - gotowe!";
       } else {
         setStep(Step::ConfirmPick);
@@ -764,12 +831,6 @@ void Bot::scriptTick(uint32_t now) {
       break;
     case Step::SwitchDelay:
       if (now - stepAt_ >= cfg.switchDelayMs) {
-        if (cfg.skipJob) {
-          setStep(Step::Done);
-          status = "Wrocilem na serwer (praca juz wzieta)";
-          addLog(status);
-          break;
-        }
         retries_ = 0;
         openCountAtStep_ = openCount_;
         sendCommand(cfg.command);
@@ -783,15 +844,27 @@ void Bot::scriptTick(uint32_t now) {
           sendCommand(cfg.command);
           setStep(Step::WaitJobs, 10000);
         } else {
-          status = "Nie otworzyly sie oferty";
-          setStep(Step::Done);
+          retryJobs(30000, "Nie otworzyly sie oferty");
         }
       }
       break;
     case Step::WaitConfirm:
       if (timedOut) {
-        status = "Brak okna potwierdzenia";
-        setStep(Step::Done);
+        if (win.id > 0) userCloseWindow();
+        if (jobAttempts_ < 5) {
+          retryJobs(1500, "Brak potwierdzenia (ktos byl szybszy?)");
+        } else {
+          jobAttempts_ = 0;
+          retryJobs(30000, "Nie udalo sie wziac pracy");
+        }
+      }
+      break;
+    case Step::RetryWait:
+      if ((int32_t)(now - retryAt_) >= 0) {
+        retries_ = 0;
+        sendCommand(cfg.command);
+        setStep(Step::WaitJobs, 10000);
+        status = "Otwieram oferty pracy...";
       }
       break;
     default:

@@ -116,6 +116,13 @@ server.on('playerJoin', (client) => {
           sendLogin(client)
         })
       })
+    } else if (client.stage === 'jobs' && !client.stoleOnce) {
+      // simulate: somebody else was faster -> slot turns red, offers are shown again
+      client.stoleOnce = true
+      console.log('STOLEN_JOB ' + (p.slot + 1))
+      const s = new Array(36).fill(EMPTY)
+      for (let i = 0; i < 18; i++) s[i] = item(i % 2 && i !== p.slot ? 'lime_wool' : 'red_wool', 'Praca #' + (i + 1), [])
+      openWindow(client, 3, '⭐ Oferty Pracy', s)
     } else if (client.stage === 'jobs') {
       console.log('PICKED_JOB ' + (p.slot + 1))
       const s = new Array(27).fill(EMPTY)

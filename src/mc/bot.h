@@ -28,7 +28,9 @@ struct BotConfig {
   int confirmSlot = 12;
   uint32_t joinDelayMs = 4000;
   uint32_t switchDelayMs = 6000;
-  bool skipJob = false;       // after a reconnect: only go back to the server, do not take a job again
+  bool autoJob = true;        // take the first free job by itself
+  int preferredJob = 0;       // >0: try this slot (1-based) first if it is free
+  std::string freeItems = "lime_wool,green_wool";  // item = free job (red_wool = taken)
 };
 
 struct WindowView {
@@ -45,7 +47,7 @@ struct WindowView {
 
 enum class Step {
   Offline, Connecting, Login, Config, WaitJoin, JoinDelay, WaitSelector, WaitSwitch, SwitchDelay,
-  WaitJobs, UserPick, WaitConfirm, ConfirmPick, Done
+  WaitJobs, UserPick, WaitConfirm, ConfirmPick, RetryWait, Done
 };
 
 enum class Phase { Handshake, Login, Config, Play };
@@ -69,6 +71,8 @@ class Bot {
   void userCloseWindow();
   void sendCommand(std::string cmd);
   void restartScript();
+  void cancelAutoPick();      // user pressed a key while the auto pick was counting down
+  bool autoPickPending() const { return autoPick_; }
 
   Step step = Step::Offline;
   bool jobTaken = false;     // set once "Podejmij prace" was clicked
@@ -100,6 +104,11 @@ class Bot {
   int seq_ = 0;
   bool spawned_ = false, loadedSent_ = false;
   int pendingClick_ = -1;
+  bool autoPick_ = false;
+  uint32_t retryAt_ = 0;
+  int jobAttempts_ = 0;
+  int findFreeJob() const;
+  void retryJobs(uint32_t delayMs, const std::string& why);
   std::string trace_;  // packet ids seen (debug)
   uint32_t traceCount_ = 0;
   uint32_t clickAt_ = 0;
