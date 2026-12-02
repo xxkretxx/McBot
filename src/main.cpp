@@ -38,8 +38,9 @@ static const char* CFG_TEMPLATE =
     "# opoznienia w sekundach\n"
     "join_delay=4\n"
     "switch_delay=6\n"
-    "# 1 = po rozlaczeniu wejdz ponownie po 30 s\n"
-    "auto_reconnect=0\n"
+    "# 1 = po rozlaczeniu sam wchodzi ponownie (po reconnect_delay sekundach)\n"
+    "auto_reconnect=1\n"
+    "reconnect_delay=15\n"
     "# 1 = nie sprawdzaj certyfikatow HTTPS (tylko gdy logowanie nie dziala)\n"
     "tls_insecure=0\n";
 
@@ -278,7 +279,8 @@ static bool sdOk = false;
 static int sel = 0;              // cursor in GUI
 static uint32_t selWinVersion = 0;
 static String input;             // command line
-static uint32_t lastDraw = 0, lastLogVer = 0, lastWinVer = 0, offlineSince = 0;
+static uint32_t lastDraw = 0, lastLogVer = 0, lastWinVer = 0, offlineSince = 0, lastCountdown = 0;
+static uint32_t reconnectFails = 0;
 static Step lastStep = Step::Offline;
 static String lastStatus;
 static bool needRedraw = true;
@@ -455,17 +457,35 @@ static void configureBot() {
   c.switchDelayMs = (uint32_t)(cfgGet("switch_delay", "6").toFloat() * 1000);
 }
 
-static void connectBot() {
+// interactive=false is used by auto-reconnect: never blocks on an error screen, just tries again later.
+static bool connectBot(bool interactive = true) {
   String err;
-  while (!auth.ensure(err)) {
-    if (!doAuth()) continue;
+  if (WiFi.status() != WL_CONNECTED) {
+    showMessage("WiFi", "Brak WiFi - lacze ponownie...");
+    WiFi.reconnect();
+    uint32_t t = millis();
+    while (WiFi.status() != WL_CONNECTED && millis() - t < 15000) delay(200);
+    if (WiFi.status() != WL_CONNECTED) {
+      bot.addLog("Brak WiFi, sprobuje pozniej");
+      return false;
+    }
+  }
+  if (interactive) {
+    while (!auth.ensure(err)) {
+      if (!doAuth()) continue;
+    }
+  } else if (!auth.ensure(err)) {
+    bot.addLog(std::string("Logowanie: ") + err.c_str());
+    return false;
   }
   configureBot();
+  bot.cfg.skipJob = bot.jobTaken;
   stage(7);
   showMessage("MCBot", "Lacze z " + String(bot.cfg.host.c_str()) + " ...", "Konto: " + auth.acc.name);
-  bot.start();
+  bool ok = bot.start();
   stage(8);
   needRedraw = true;
+  return ok;
 }
 
 static void drawWindow() {
@@ -581,6 +601,10 @@ void setup() {
       }
       loadConfig();
     }
+    if (cfgGet("reconnect_delay").length() == 0) {  // config from an older version -> turn reconnect on
+      saveConfigValue("auto_reconnect", "1");
+      saveConfigValue("reconnect_delay", "15");
+    }
     auth.load();
   } else {
     showMessage("MCBot", "Brak karty SD - ustawienia nie", "zostana zapamietane.", "", "Enter = dalej");
@@ -660,12 +684,28 @@ void loop() {
   // auto reconnect
   if (!bot.connected()) {
     if (!offlineSince) offlineSince = millis();
-    if (cfgGet("auto_reconnect", "0") == "1" && millis() - offlineSince > 30000) {
-      offlineSince = 0;
-      connectBot();
+    if (cfgGet("auto_reconnect", "1") == "1") {
+      // 15 s, then longer after repeated failures (max 2 min) so the server doesn't block us
+      uint32_t base = (uint32_t)cfgGet("reconnect_delay", "15").toInt() * 1000;
+      uint32_t wait = base * (1u << (reconnectFails < 3 ? reconnectFails : 3));
+      if (wait > 120000) wait = 120000;
+      uint32_t left = millis() - offlineSince < wait ? (wait - (millis() - offlineSince)) / 1000 : 0;
+      if (left != lastCountdown) {
+        lastCountdown = left;
+        bot.status = "Ponowne laczenie za " + std::to_string(left) + " s (Esc = stop)";
+      }
+      if (k.esc) {
+        cfg["auto_reconnect"] = "0";
+        bot.status = "Auto-reconnect wylaczony (Enter = polacz)";
+      } else if (left == 0) {
+        offlineSince = 0;
+        reconnectFails++;
+        connectBot(false);
+      }
     }
   } else {
     offlineSince = 0;
+    if (bot.step != Step::Connecting && bot.step != Step::Login && bot.step != Step::Config) reconnectFails = 0;
   }
 
   if (bot.logVersion != lastLogVer || bot.win.version != lastWinVer || bot.step != lastStep ||

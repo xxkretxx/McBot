@@ -639,7 +639,7 @@ void Bot::userClick(int slot) {
   if (win.id <= 0 || !win.ready) return;
   clickSlot(slot);
   if (step == Step::UserPick) setStep(Step::WaitConfirm, 10000);
-  else if (step == Step::ConfirmPick) { setStep(Step::Done); status = "Gotowe!"; }
+  else if (step == Step::ConfirmPick) { setStep(Step::Done); jobTaken = true; status = "Gotowe!"; }
 }
 
 void Bot::userCloseWindow() {
@@ -704,6 +704,7 @@ void Bot::onWindowReady() {
         pendingClick_ = found;
         clickAt_ = now + 700;
         setStep(Step::Done);
+        jobTaken = true;
         status = "Podejmuje prace - gotowe!";
       } else {
         setStep(Step::ConfirmPick);
@@ -763,6 +764,12 @@ void Bot::scriptTick(uint32_t now) {
       break;
     case Step::SwitchDelay:
       if (now - stepAt_ >= cfg.switchDelayMs) {
+        if (cfg.skipJob) {
+          setStep(Step::Done);
+          status = "Wrocilem na serwer (praca juz wzieta)";
+          addLog(status);
+          break;
+        }
         retries_ = 0;
         openCountAtStep_ = openCount_;
         sendCommand(cfg.command);

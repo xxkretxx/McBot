@@ -28,6 +28,7 @@ struct BotConfig {
   int confirmSlot = 12;
   uint32_t joinDelayMs = 4000;
   uint32_t switchDelayMs = 6000;
+  bool skipJob = false;       // after a reconnect: only go back to the server, do not take a job again
 };
 
 struct WindowView {
@@ -70,6 +71,7 @@ class Bot {
   void restartScript();
 
   Step step = Step::Offline;
+  bool jobTaken = false;     // set once "Podejmij prace" was clicked
   std::string status;
   std::string kickReason;
   WindowView win;
