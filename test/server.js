@@ -29,7 +29,17 @@ ygg.server = () => ({
 const mc = require(path.join(NM, 'minecraft-protocol'))
 const nbt = require(path.join(NM, 'prismarine-nbt'))
 const states = mc.states
-const server = mc.createServer({ 'online-mode': true, version: '26.1', port: 25599, host: '127.0.0.1', hideErrors: false })
+const NOCOMP = !!process.env.NOCOMP
+const server = mc.createServer({
+  'online-mode': true, version: '26.1', port: 25599, host: '127.0.0.1', hideErrors: false,
+  beforeLogin (client) {
+    if (!NOCOMP) return
+    // like a server with compression turned off: never send "compress", never compress
+    const w = client.write.bind(client)
+    client.write = (n, p) => { if (n !== 'compress') w(n, p) }
+    Object.defineProperty(client, 'compressionThreshold', { get () { return -1 }, set () {} })
+  }
+})
 const mcData = require(path.join(NM, 'minecraft-data'))('26.1')
 const lp = mcData.loginPacket
 const itemId = (n) => mcData.itemsByName[n].id

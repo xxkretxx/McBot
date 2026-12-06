@@ -168,7 +168,8 @@ void Bot::loop() {
     if (step != Step::Offline) stop(conn_.lastError().empty() ? "Polaczenie zerwane" : conn_.lastError());
     return;
   }
-  std::vector<uint8_t> data;
+  std::vector<uint8_t>& data = pktBuf_;
+  if (data.capacity() < 40 * 1024 + 64) data.reserve(40 * 1024 + 64);
   for (int i = 0; i < 64; i++) {  // handle a burst of packets
     int r = conn_.poll(data, i == 0 ? 5 : 0);
     if (r < 0) {

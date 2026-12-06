@@ -6,6 +6,11 @@
 #include <SPI.h>
 #include <WiFi.h>
 #include <esp_system.h>
+#if __has_include(<esp_core_dump.h>)
+#include <esp_core_dump.h>
+#define HAVE_COREDUMP 1
+#endif
+#include <new>
 #include <time.h>
 
 #include <algorithm>
@@ -593,6 +598,29 @@ void setup() {
     uint32_t t0 = millis();
     while (!readKeys().enter && millis() - t0 < 60000) delay(20);
   }
+#ifdef HAVE_COREDUMP
+  // exact crash location (program counter + call chain) saved by the system in flash
+  if (esp_core_dump_image_check() == ESP_OK) {
+    esp_core_dump_summary_t* sum = (esp_core_dump_summary_t*)malloc(sizeof(esp_core_dump_summary_t));
+    if (sum && esp_core_dump_get_summary(sum) == ESP_OK) {
+      char l1[48], l2[48], l3[48];
+      snprintf(l1, sizeof(l1), "PC %08lx  %s", (unsigned long)sum->exc_pc, sum->exc_task);
+      String bt;
+      for (uint32_t i = 0; i < sum->exc_bt_info.depth && i < 6; i++) {
+        char b[12];
+        snprintf(b, sizeof(b), "%08lx ", (unsigned long)sum->exc_bt_info.bt[i]);
+        bt += b;
+      }
+      snprintf(l2, sizeof(l2), "%s", bt.substring(0, 36).c_str());
+      snprintf(l3, sizeof(l3), "%s", bt.length() > 36 ? bt.substring(36, 72).c_str() : "");
+      showMessage("Szczegoly bledu", l1, l2, l3, "Zdjecie i wyslij :)  Enter = dalej");
+      uint32_t t0 = millis();
+      while (!readKeys().enter && millis() - t0 < 60000) delay(20);
+    }
+    free(sum);
+    esp_core_dump_image_erase();
+  }
+#endif
   stage(1);
   showMessage("MCBot", "Start...", "Plytka: " + String((int)M5.getBoard()) + "  ekran: " + String(M5.Display.width()) + "x" + String(M5.Display.height()) + " r" + String(M5.Display.getRotation()));
   stage(2);
@@ -640,7 +668,11 @@ void setup() {
 
 void loop() {
   Keys k = readKeys();
-  bot.loop();
+  try {
+    bot.loop();
+  } catch (const std::bad_alloc&) {
+    bot.stop("Brak pamieci RAM (wolne: " + std::to_string(ESP.getFreeHeap() / 1024) + " KB)");
+  }
   bool winOpen = bot.win.id > 0 && bot.win.ready;
 
   if (bot.win.version / 1000 != selWinVersion) {  // a new window was opened -> reset cursor

@@ -28,3 +28,7 @@ jobs:
           path: |
             MCBot.bin
             MCBot-pelny.bin
+      - uses: actions/upload-artifact@v4
+        with:
+          name: debug-elf
+          path: .pio/build/cardputer/firmware.elf

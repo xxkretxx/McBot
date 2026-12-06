@@ -23,12 +23,16 @@
 #endif
 
 // Frames bigger than this are not kept in RAM (chunks etc.) - we only peek at their id.
-static const size_t MAX_FRAME = 32 * 1024;
-static const size_t MAX_UNCOMPRESSED = 64 * 1024;
+static const size_t MAX_FRAME = 24 * 1024;
+static const size_t MAX_UNCOMPRESSED = 40 * 1024;
+// Receive buffer has a FIXED size, allocated once per connection: on the ESP32 free RAM is fragmented,
+// so a growing vector would at some point fail to get one big block and crash.
+static const size_t RBUF_CAP = MAX_FRAME + 16 + 2048;
 
 bool Conn::connectTo(const std::string& host, uint16_t port, std::string& err, int timeoutMs) {
   close();
   rbuf_.clear();
+  rbuf_.reserve(RBUF_CAP);
   rpos_ = 0;
   skip_ = 0;
   threshold_ = -1;
@@ -147,8 +151,19 @@ bool Conn::fillBuffer(int timeoutMs) {
   struct timeval tv = {timeoutMs / 1000, (timeoutMs % 1000) * 1000};
   int s = select(fd_ + 1, &rf, nullptr, nullptr, &tv);
   if (s <= 0) return true;  // nothing (or interrupted)
+  // compact: move unread bytes to the front (no reallocation)
+  if (rpos_ > 0) {
+    size_t left = rbuf_.size() - rpos_;
+    if (left) memmove(rbuf_.data(), rbuf_.data() + rpos_, left);
+    rbuf_.resize(left);
+    rpos_ = 0;
+  }
+  size_t space = RBUF_CAP > rbuf_.size() ? RBUF_CAP - rbuf_.size() : 0;
   uint8_t tmp[2048];
-  ssize_t n = recv(fd_, tmp, sizeof(tmp), 0);
+  size_t want = skip_ ? skip_ + space : space;
+  if (want > sizeof(tmp)) want = sizeof(tmp);
+  if (want == 0) return true;  // buffer full - caller will parse first
+  ssize_t n = recv(fd_, tmp, want, 0);
   if (n == 0) {
     err_ = "Serwer zamknal polaczenie";
     close();
@@ -166,13 +181,6 @@ bool Conn::fillBuffer(int timeoutMs) {
     size_t d = skip_ < (size_t)n ? skip_ : (size_t)n;
     skip_ -= d;
     start = d;
-  }
-  if (rpos_ > 0 && rpos_ == rbuf_.size()) {
-    rbuf_.clear();
-    rpos_ = 0;
-  } else if (rpos_ > 8192) {
-    rbuf_.erase(rbuf_.begin(), rbuf_.begin() + rpos_);
-    rpos_ = 0;
   }
   rbuf_.insert(rbuf_.end(), tmp + start, tmp + n);
   return true;
