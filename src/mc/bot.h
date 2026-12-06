@@ -28,6 +28,7 @@ struct BotConfig {
   int confirmSlot = 12;
   uint32_t joinDelayMs = 4000;
   uint32_t switchDelayMs = 6000;
+  std::string loginPassword;  // non-empty: send "/login <password>" after joining
   bool autoJob = true;        // take the first free job by itself
   int preferredJob = 0;       // >0: try this slot (1-based) first if it is free
   std::string freeItems = "lime_wool,green_wool";  // item = free job (red_wool = taken)
@@ -69,7 +70,7 @@ class Bot {
   // UI actions
   void userClick(int slot);  // 0-based slot index in the open window
   void userCloseWindow();
-  void sendCommand(std::string cmd);
+  void sendCommand(std::string cmd, bool secret = false);
   void restartScript();
   void cancelAutoPick();      // user pressed a key while the auto pick was counting down
   bool autoPickPending() const { return autoPick_; }
@@ -105,6 +106,8 @@ class Bot {
   bool spawned_ = false, loadedSent_ = false;
   int pendingClick_ = -1;
   bool autoPick_ = false;
+  uint32_t loginAt_ = 0;
+  bool loginSent_ = false;
   uint32_t retryAt_ = 0;
   int jobAttempts_ = 0;
   int findFreeJob() const;

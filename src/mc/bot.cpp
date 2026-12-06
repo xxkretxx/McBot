@@ -107,6 +107,8 @@ bool Bot::start() {
   retries_ = 0;
   joinCount_ = joinCountAtClick_ = 0;
   openCount_ = 0;
+  loginAt_ = 0;
+  loginSent_ = false;
   std::string host = cfg.host;
   uint16_t port = cfg.port;
   if (port == 0) {
@@ -219,6 +221,10 @@ void Bot::loop() {
       w.u8(1);  // on ground
       conn_.send(w);
     }
+  }
+  if (loginAt_ && (int32_t)(now - loginAt_) >= 0) {
+    loginAt_ = 0;
+    sendCommand("login " + cfg.loginPassword, true);
   }
   if (pendingClick_ >= 0 && (int32_t)(now - clickAt_) >= 0) {
     int s = pendingClick_;
@@ -505,6 +511,10 @@ void Bot::handlePlay(int id, Reader& r) {
       if (!spawned_) {
         spawned_ = true;
         lastMove_ = nowMs();
+        if (!cfg.loginPassword.empty() && !loginSent_) {
+          loginAt_ = nowMs() + 1500;  // like a player: a moment after spawning
+          loginSent_ = true;
+        }
         if (step == Step::WaitJoin) {
           status = "Na serwerze";
           if (cfg.scriptEnabled) setStep(Step::JoinDelay);
@@ -655,14 +665,14 @@ void Bot::userCloseWindow() {
   if (step == Step::UserPick || step == Step::ConfirmPick) setStep(Step::Done);
 }
 
-void Bot::sendCommand(std::string cmd) {
+void Bot::sendCommand(std::string cmd, bool secret) {
   if (phase_ != Phase::Play) return;
   while (!cmd.empty() && cmd[0] == '/') cmd.erase(0, 1);
   if (cmd.empty()) return;
   Writer w = pkt(P::S_CHAT_COMMAND);
   w.str(cmd);
   conn_.send(w);
-  addLog("> /" + cmd);
+  addLog(secret ? std::string("> /login ****") : "> /" + cmd);
 }
 
 int Bot::findFreeJob() const {

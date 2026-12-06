@@ -32,6 +32,10 @@ static const char* CFG_TEMPLATE =
     "server=rgmc.pl\n"
     "# port=0 -> automatycznie (rekord SRV), tak jak robi gra\n"
     "port=0\n"
+    "# 1 = po wejsciu wpisz /login <haslo> (np. AuthMe), 0 = nie\n"
+    "login=0\n"
+    "# haslo do /login - jesli puste, Cardputer zapyta o nie przy starcie\n"
+    "login_password=\n"
     "# 1 = po wejsciu wykonaj scenariusz ponizej, 0 = tylko wejdz\n"
     "script=1\n"
     "# sloty liczone od 1, tak jak w grze (lewy gorny = 1)\n"
@@ -466,6 +470,7 @@ static void configureBot() {
   c.confirmSlot = cfgGet("confirm_slot", "12").toInt();
   c.joinDelayMs = (uint32_t)(cfgGet("join_delay", "4").toFloat() * 1000);
   c.switchDelayMs = (uint32_t)(cfgGet("switch_delay", "6").toFloat() * 1000);
+  c.loginPassword = cfgGet("login", "0") == "1" ? cfgGet("login_password").c_str() : "";
   c.autoJob = cfgGet("auto_job", "1") == "1";
   c.preferredJob = cfgGet("job_slot", "0").toInt();
   c.freeItems = cfgGet("free_item", "lime_wool,green_wool").c_str();
@@ -647,6 +652,11 @@ void setup() {
     while (!readKeys().enter) delay(20);
   }
 
+  if (cfgGet("login", "0") == "1" && cfgGet("login_password").length() == 0) {
+    String pw = textInput("Haslo /login", "Haslo do /login na serwerze:", true);
+    if (sdOk) saveConfigValue("login_password", pw);
+    else cfg["login_password"] = pw;
+  }
   stage(4);
   connectWifi();
   stage(6);

@@ -19,6 +19,7 @@ int main(int argc, char** argv) {
   for (int i = 0; i < 16; i++) bot.cfg.uuid[i] = (uint8_t)(i * 17);
   bot.cfg.joinDelayMs = 800;
   bot.cfg.switchDelayMs = 800;
+  if (getenv("MCPASS")) bot.cfg.loginPassword = getenv("MCPASS");
   int pick = argc > 1 ? atoi(argv[1]) : 4;  // 1-based job slot "chosen by the user"
   bot.sessionJoin = [](const std::string& hash, std::string&) {
     printf("CLIENT_HASH %s\n", hash.c_str());
