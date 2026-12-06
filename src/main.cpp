@@ -728,7 +728,18 @@ void loop() {
 
   // auto reconnect
   if (!bot.connected()) {
-    if (!offlineSince) offlineSince = millis();
+    if (!offlineSince) {
+      offlineSince = millis();
+      // Blocked by an anti-bot (e.g. Sonar)? Then stop retrying - hammering only makes the block longer.
+      String why = String(bot.kickReason.c_str());
+      why.toLowerCase();
+      if (why.indexOf("sonar") >= 0 || why.indexOf("denied") >= 0 || why.indexOf("verif") >= 0 ||
+          why.indexOf("antibot") >= 0 || why.indexOf("antybot") >= 0 || why.indexOf("blacklist") >= 0) {
+        cfg["auto_reconnect"] = "0";
+        bot.status = "Serwer blokuje boty - nie lacze ponownie";
+        bot.addLog("Antybot serwera zablokowal wejscie. Auto-reconnect wylaczony.");
+      }
+    }
     if (cfgGet("auto_reconnect", "1") == "1") {
       // 15 s, then longer after repeated failures (max 2 min) so the server doesn't block us
       uint32_t base = (uint32_t)cfgGet("reconnect_delay", "15").toInt() * 1000;

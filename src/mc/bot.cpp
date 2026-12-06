@@ -168,20 +168,20 @@ void Bot::loop() {
     if (step != Step::Offline) stop(conn_.lastError().empty() ? "Polaczenie zerwane" : conn_.lastError());
     return;
   }
-  std::vector<uint8_t>& data = pktBuf_;
-  if (data.capacity() < 40 * 1024 + 64) data.reserve(40 * 1024 + 64);
   for (int i = 0; i < 64; i++) {  // handle a burst of packets
-    int r = conn_.poll(data, i == 0 ? 5 : 0);
+    const uint8_t* pdata = nullptr;
+    size_t plen = 0;
+    int r = conn_.poll(pdata, plen, i == 0 ? 5 : 0);
     if (r < 0) {
       stop(conn_.lastError());
       return;
     }
     if (r == 0) break;
     lastRx_ = nowMs();
-    Reader rd(data.data(), data.size());
+    Reader rd(pdata, plen);
     int id = rd.varint();
     if (rd.err) continue;
-    if (onPacket) onPacket((int)phase_, id, data.size());
+    if (onPacket) onPacket((int)phase_, id, plen);
     // debug trace of the first packets of each phase (shown on screen)
     if (phase_ != Phase::Play || traceCount_ < 40) {
       char b[12];

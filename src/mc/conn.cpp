@@ -23,16 +23,17 @@
 #endif
 
 // Frames bigger than this are not kept in RAM (chunks etc.) - we only peek at their id.
-static const size_t MAX_FRAME = 24 * 1024;
-static const size_t MAX_UNCOMPRESSED = 40 * 1024;
-// Receive buffer has a FIXED size, allocated once per connection: on the ESP32 free RAM is fragmented,
-// so a growing vector would at some point fail to get one big block and crash.
+static const size_t MAX_FRAME = 16 * 1024;
+static const size_t MAX_UNCOMPRESSED = 32 * 1024;
 static const size_t RBUF_CAP = MAX_FRAME + 16 + 2048;
+// Static buffers (in .bss, not on the heap): on the ESP32 the heap gets fragmented after WiFi/TLS,
+// so big heap blocks may be impossible to get even with plenty of free RAM.
+static uint8_t g_rbuf[RBUF_CAP];
+static uint8_t g_pkt[MAX_UNCOMPRESSED];
 
 bool Conn::connectTo(const std::string& host, uint16_t port, std::string& err, int timeoutMs) {
   close();
-  rbuf_.clear();
-  rbuf_.reserve(RBUF_CAP);
+  rlen_ = 0;
   rpos_ = 0;
   skip_ = 0;
   threshold_ = -1;
@@ -153,12 +154,12 @@ bool Conn::fillBuffer(int timeoutMs) {
   if (s <= 0) return true;  // nothing (or interrupted)
   // compact: move unread bytes to the front (no reallocation)
   if (rpos_ > 0) {
-    size_t left = rbuf_.size() - rpos_;
-    if (left) memmove(rbuf_.data(), rbuf_.data() + rpos_, left);
-    rbuf_.resize(left);
+    size_t left = rlen_ - rpos_;
+    if (left) memmove(g_rbuf, g_rbuf + rpos_, left);
+    rlen_ = left;
     rpos_ = 0;
   }
-  size_t space = RBUF_CAP > rbuf_.size() ? RBUF_CAP - rbuf_.size() : 0;
+  size_t space = RBUF_CAP - rlen_;
   uint8_t tmp[2048];
   size_t want = skip_ ? skip_ + space : space;
   if (want > sizeof(tmp)) want = sizeof(tmp);
@@ -182,24 +183,25 @@ bool Conn::fillBuffer(int timeoutMs) {
     skip_ -= d;
     start = d;
   }
-  rbuf_.insert(rbuf_.end(), tmp + start, tmp + n);
+  memcpy(g_rbuf + rlen_, tmp + start, (size_t)n - start);
+  rlen_ += (size_t)n - start;
   return true;
 }
 
-int Conn::poll(std::vector<uint8_t>& pkt, int timeoutMs) {
+int Conn::poll(const uint8_t*& out, size_t& outLen, int timeoutMs) {
   if (fd_ < 0) return -1;
   for (int round = 0; round < 2; round++) {
     // Try to parse a frame from what we have.
     while (!skip_) {
-      Reader hr(rbuf_.data() + rpos_, rbuf_.size() - rpos_);
+      Reader hr(g_rbuf + rpos_, rlen_ - rpos_);
       int32_t len = hr.varint();
       if (hr.err) {
-        if (rbuf_.size() - rpos_ >= 5) { err_ = "Zly pakiet"; close(); return -1; }
+        if (rlen_ - rpos_ >= 5) { err_ = "Zly pakiet"; close(); return -1; }
         break;  // header incomplete
       }
       if (len <= 0 || len > 4 * 1024 * 1024) { err_ = "Zla dlugosc pakietu"; close(); return -1; }
       size_t hdr = hr.pos;
-      size_t have = rbuf_.size() - rpos_ - hdr;
+      size_t have = rlen_ - rpos_ - hdr;
       if ((size_t)len > MAX_FRAME) {
         // Oversized: drop it (we never need big packets like chunks).
         skippedPackets++;
@@ -209,14 +211,15 @@ int Conn::poll(std::vector<uint8_t>& pkt, int timeoutMs) {
         continue;
       }
       if (have < (size_t)len) break;  // need more bytes
-      const uint8_t* body = rbuf_.data() + rpos_ + hdr;
+      const uint8_t* body = g_rbuf + rpos_ + hdr;
       rpos_ += hdr + (size_t)len;
       if (threshold_ >= 0) {
         Reader br(body, (size_t)len);
         int32_t dataLen = br.varint();
         if (br.err) continue;
         if (dataLen == 0) {
-          pkt.assign(body + br.pos, body + len);
+          out = body + br.pos;
+          outLen = (size_t)len - br.pos;
         } else {
           // peek at the packet id first - most big packets (tags, commands, chunks...) are not needed
           uint8_t pre[5];
@@ -228,21 +231,14 @@ int Conn::poll(std::vector<uint8_t>& pkt, int timeoutMs) {
             skippedPackets++;
             continue;
           }
-#if __cpp_exceptions
-          try {
-            pkt.resize((size_t)dataLen);
-          } catch (...) {
-            skippedPackets++;
-            continue;
-          }
-#else
-          pkt.resize((size_t)dataLen);
-#endif
-          int r = zlibInflate(body + br.pos, (size_t)len - br.pos, pkt.data(), pkt.size());
+          int r = zlibInflate(body + br.pos, (size_t)len - br.pos, g_pkt, (size_t)dataLen);
           if (r != dataLen) { err_ = "Blad dekompresji"; close(); return -1; }
+          out = g_pkt;
+          outLen = (size_t)dataLen;
         }
       } else {
-        pkt.assign(body, body + len);
+        out = body;
+        outLen = (size_t)len;
       }
       return 1;
     }

@@ -98,7 +98,6 @@ class Bot {
   void setStep(Step s, uint32_t timeoutMs = 0);
 
   Conn conn_;
-  std::vector<uint8_t> pktBuf_;  // reused for every packet (allocated once)
   Phase phase_ = Phase::Handshake;
   uint32_t stepAt_ = 0, deadline_ = 0, lastMove_ = 0, lastTick_ = 0, lastRx_ = 0;
   int retries_ = 0;
