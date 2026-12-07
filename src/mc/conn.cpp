@@ -145,7 +145,8 @@ bool Conn::send(const Writer& w) {
   return true;
 }
 
-bool Conn::fillBuffer(int timeoutMs) {
+bool Conn::fillBuffer(int timeoutMs, bool& got) {
+  got = false;
   fd_set rf;
   FD_ZERO(&rf);
   FD_SET(fd_, &rf);
@@ -160,7 +161,7 @@ bool Conn::fillBuffer(int timeoutMs) {
     rpos_ = 0;
   }
   size_t space = RBUF_CAP - rlen_;
-  uint8_t tmp[2048];
+  uint8_t tmp[4096];
   size_t want = skip_ ? skip_ + space : space;
   if (want > sizeof(tmp)) want = sizeof(tmp);
   if (want == 0) return true;  // buffer full - caller will parse first
@@ -176,6 +177,8 @@ bool Conn::fillBuffer(int timeoutMs) {
     close();
     return false;
   }
+  got = true;
+  rxBytes += (uint32_t)n;
   if (encrypted_) encIn_.process(tmp, (size_t)n);
   size_t start = 0;
   if (skip_) {
@@ -190,7 +193,9 @@ bool Conn::fillBuffer(int timeoutMs) {
 
 int Conn::poll(const uint8_t*& out, size_t& outLen, int timeoutMs) {
   if (fd_ < 0) return -1;
-  for (int round = 0; round < 2; round++) {
+  // Keep reading while data is waiting (up to ~96 KB per call): when the server sends a lot at once
+  // (chunks etc. without compression) we must chew through it fast, or keep-alives get stuck behind it.
+  for (int round = 0; round < 25; round++) {
     // Try to parse a frame from what we have.
     while (!skip_) {
       Reader hr(g_rbuf + rpos_, rlen_ - rpos_);
@@ -242,7 +247,9 @@ int Conn::poll(const uint8_t*& out, size_t& outLen, int timeoutMs) {
       }
       return 1;
     }
-    if (round == 0 && !fillBuffer(timeoutMs)) return -1;
+    bool got = false;
+    if (!fillBuffer(round == 0 ? timeoutMs : 0, got)) return -1;
+    if (!got) break;
   }
   return 0;
 }

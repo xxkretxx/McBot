@@ -108,6 +108,7 @@ class Bot {
   bool autoPick_ = false;
   uint32_t loginAt_ = 0;
   bool loginSent_ = false;
+  uint32_t lastRxBytes_ = 0;
   uint32_t retryAt_ = 0;
   int jobAttempts_ = 0;
   int findFreeJob() const;

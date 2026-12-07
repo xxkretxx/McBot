@@ -202,6 +202,10 @@ void Bot::loop() {
     }
   }
   uint32_t now = nowMs();
+  if (conn_.rxBytes != lastRxBytes_) {  // any bytes from the server count as "alive"
+    lastRxBytes_ = conn_.rxBytes;
+    lastRx_ = now;
+  }
   if (now - lastRx_ > 35000) {
     stop("Timeout (brak danych z serwera)");
     return;
