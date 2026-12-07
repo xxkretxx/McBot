@@ -30,6 +30,14 @@ static String urlEncode(const String& s) {
 
 static uint32_t nowUnix() { return (uint32_t)time(nullptr); }
 
+void McAuth::noteNetErr(WiFiClientSecure& c, int code) {
+  if (code > 0) return;
+  char buf[96] = {0};
+  int e = c.lastError(buf, sizeof(buf));
+  netErr_ = String(" [") + (e ? String(buf) : String("brak polaczenia")) + ", RAM " + String(ESP.getFreeHeap() / 1024) +
+            "KB, blok " + String(ESP.getMaxAllocHeap() / 1024) + "KB]";
+}
+
 int McAuth::post(const String& url, const String& body, const char* ctype, String& resp, const char* hName,
                  const String& hVal) {
   WiFiClientSecure client;
@@ -44,6 +52,7 @@ int McAuth::post(const String& url, const String& body, const char* ctype, Strin
   int code = http.POST(body);
   resp = code > 0 ? http.getString() : String();
   http.end();
+  noteNetErr(client, code);
   return code;
 }
 
@@ -59,6 +68,7 @@ int McAuth::get(const String& url, const String& bearer, String& resp) {
   int code = http.GET();
   resp = code > 0 ? http.getString() : String();
   http.end();
+  noteNetErr(client, code);
   return code;
 }
 
@@ -222,6 +232,13 @@ bool McAuth::fetchProfile(String& err) {
 }
 
 bool McAuth::ensure(String& err) {
+  netErr_ = "";
+  bool r = ensureInner(err);
+  if (!r && netErr_.length()) err += netErr_;
+  return r;
+}
+
+bool McAuth::ensureInner(String& err) {
   if (acc.mcToken.length() && acc.uuid.length() == 32 && acc.mcExpires > nowUnix() + 3600) return true;
   String ms;
   bool ok = false;
@@ -248,9 +265,11 @@ bool McAuth::sessionJoin(const std::string& serverHash, std::string& err) {
   d["serverId"] = serverHash.c_str();
   String body, resp;
   serializeJson(d, body);
+  netErr_ = "";
   int code = post("https://sessionserver.mojang.com/session/minecraft/join", body, "application/json", resp);
   if (code == 204 || code == 200) return true;
   err = "HTTP " + std::to_string(code);
+  if (code <= 0) err += netErr_.c_str();
   if (code == 403) err += " (token wygasl - zrestartuj)";
   return false;
 }

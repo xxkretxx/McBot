@@ -23,8 +23,8 @@
 #endif
 
 // Frames bigger than this are not kept in RAM (chunks etc.) - we only peek at their id.
-static const size_t MAX_FRAME = 16 * 1024;
-static const size_t MAX_UNCOMPRESSED = 32 * 1024;
+static const size_t MAX_FRAME = 10 * 1024;
+static const size_t MAX_UNCOMPRESSED = 20 * 1024;
 static const size_t RBUF_CAP = MAX_FRAME + 16 + 2048;
 // Static buffers (in .bss, not on the heap): on the ESP32 the heap gets fragmented after WiFi/TLS,
 // so big heap blocks may be impossible to get even with plenty of free RAM.
@@ -161,7 +161,7 @@ bool Conn::fillBuffer(int timeoutMs, bool& got) {
     rpos_ = 0;
   }
   size_t space = RBUF_CAP - rlen_;
-  uint8_t tmp[4096];
+  uint8_t tmp[2048];
   size_t want = skip_ ? skip_ + space : space;
   if (want > sizeof(tmp)) want = sizeof(tmp);
   if (want == 0) return true;  // buffer full - caller will parse first
