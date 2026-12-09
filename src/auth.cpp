@@ -6,7 +6,7 @@
 #include <WiFiClientSecure.h>
 #include <time.h>
 
-#include "certs.h"
+// certs.h (short CA list) replaced by the built-in Mozilla bundle - Microsoft changed its certificates
 
 // Public "Minecraft for Nintendo Switch" title id - the same one prismarine-auth/mineflayer use for
 // device-code logins (login.live.com flow). No secret involved.
@@ -34,7 +34,7 @@ int McAuth::post(const String& url, const String& body, const char* ctype, Strin
                  const String& hVal) {
   WiFiClientSecure client;
   if (insecureTls) client.setInsecure();
-  else client.setCACert(ROOT_CAS);
+  else client.useBuiltinCACertBundle();  // full Mozilla CA list (like browsers), checked from flash
   HTTPClient http;
   http.setTimeout(20000);
   if (!http.begin(client, url)) return -1;
@@ -50,7 +50,7 @@ int McAuth::post(const String& url, const String& body, const char* ctype, Strin
 int McAuth::get(const String& url, const String& bearer, String& resp) {
   WiFiClientSecure client;
   if (insecureTls) client.setInsecure();
-  else client.setCACert(ROOT_CAS);
+  else client.useBuiltinCACertBundle();  // full Mozilla CA list (like browsers), checked from flash
   HTTPClient http;
   http.setTimeout(20000);
   if (!http.begin(client, url)) return -1;
