@@ -1,7 +1,6 @@
 // Microsoft -> Xbox Live -> Minecraft login on the ESP32 (device code flow, like on consoles).
 #pragma once
 #include <Arduino.h>
-#include <WiFiClientSecure.h>
 
 #include <functional>
 #include <string>
@@ -34,7 +33,6 @@ class McAuth {
   bool sessionJoin(const std::string& serverHash, std::string& err);
 
  private:
-  bool ensureInner(String& err);
   bool deviceCodeLogin(String& msToken, String& err);
   bool refreshMs(String& msToken, String& err);
   bool xboxToMinecraft(const String& msToken, String& err);
@@ -42,6 +40,4 @@ class McAuth {
   int post(const String& url, const String& body, const char* ctype, String& resp, const char* hName = nullptr,
            const String& hVal = String());
   int get(const String& url, const String& bearer, String& resp);
-  String netErr_;  // details of the last failed connection (TLS error, free RAM)
-  void noteNetErr(WiFiClientSecure& c, int code);
 };

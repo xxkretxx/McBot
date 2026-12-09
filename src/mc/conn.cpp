@@ -23,8 +23,8 @@
 #endif
 
 // Frames bigger than this are not kept in RAM (chunks etc.) - we only peek at their id.
-static const size_t MAX_FRAME = 10 * 1024;
-static const size_t MAX_UNCOMPRESSED = 20 * 1024;
+static const size_t MAX_FRAME = 16 * 1024;
+static const size_t MAX_UNCOMPRESSED = 32 * 1024;
 static const size_t RBUF_CAP = MAX_FRAME + 16 + 2048;
 // Static buffers (in .bss, not on the heap): on the ESP32 the heap gets fragmented after WiFi/TLS,
 // so big heap blocks may be impossible to get even with plenty of free RAM.
@@ -145,8 +145,7 @@ bool Conn::send(const Writer& w) {
   return true;
 }
 
-bool Conn::fillBuffer(int timeoutMs, bool& got) {
-  got = false;
+bool Conn::fillBuffer(int timeoutMs) {
   fd_set rf;
   FD_ZERO(&rf);
   FD_SET(fd_, &rf);
@@ -177,8 +176,6 @@ bool Conn::fillBuffer(int timeoutMs, bool& got) {
     close();
     return false;
   }
-  got = true;
-  rxBytes += (uint32_t)n;
   if (encrypted_) encIn_.process(tmp, (size_t)n);
   size_t start = 0;
   if (skip_) {
@@ -193,9 +190,7 @@ bool Conn::fillBuffer(int timeoutMs, bool& got) {
 
 int Conn::poll(const uint8_t*& out, size_t& outLen, int timeoutMs) {
   if (fd_ < 0) return -1;
-  // Keep reading while data is waiting (up to ~96 KB per call): when the server sends a lot at once
-  // (chunks etc. without compression) we must chew through it fast, or keep-alives get stuck behind it.
-  for (int round = 0; round < 25; round++) {
+  for (int round = 0; round < 2; round++) {
     // Try to parse a frame from what we have.
     while (!skip_) {
       Reader hr(g_rbuf + rpos_, rlen_ - rpos_);
@@ -247,9 +242,7 @@ int Conn::poll(const uint8_t*& out, size_t& outLen, int timeoutMs) {
       }
       return 1;
     }
-    bool got = false;
-    if (!fillBuffer(round == 0 ? timeoutMs : 0, got)) return -1;
-    if (!got) break;
+    if (round == 0 && !fillBuffer(timeoutMs)) return -1;
   }
   return 0;
 }

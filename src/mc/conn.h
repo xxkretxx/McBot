@@ -27,12 +27,11 @@ class Conn {
   void enableEncryption(const uint8_t key[16]);
   const std::string& lastError() const { return err_; }
   uint32_t skippedPackets = 0;
-  uint32_t rxBytes = 0;  // total bytes received (any data = server is alive)
   // Decides if a (big) packet is worth decompressing. Unwanted ones are dropped after peeking at the id.
   std::function<bool(int id, size_t len)> want;
 
  private:
-  bool fillBuffer(int timeoutMs, bool& got);
+  bool fillBuffer(int timeoutMs);
   int fd_ = -1;
   int threshold_ = -1;
   bool encrypted_ = false;

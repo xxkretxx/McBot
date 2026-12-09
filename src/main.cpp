@@ -84,36 +84,6 @@ static bool loadConfig() {
   return true;
 }
 
-// Config from an older version: append settings it doesn't have yet (with their comments),
-// existing lines stay exactly as they are.
-static void addMissingConfigKeys() {
-  String add, comments;
-  const char* p = CFG_TEMPLATE;
-  while (*p) {
-    const char* e = strchr(p, '\n');
-    if (!e) e = p + strlen(p);
-    String line = String(p).substring(0, e - p);
-    p = *e ? e + 1 : e;
-    if (line.startsWith("#")) {
-      comments += line + "\n";
-      continue;
-    }
-    int eq = line.indexOf('=');
-    if (eq > 0 && cfg.find(line.substring(0, eq)) == cfg.end()) {
-      add += comments + line + "\n";
-      cfg[line.substring(0, eq)] = line.substring(eq + 1);
-    }
-    comments = "";
-  }
-  if (!add.length()) return;
-  File f = SD.open(CFG_PATH, FILE_APPEND);
-  if (f) {
-    f.print("\n# --- nowe ustawienia (dopisane automatycznie) ---\n");
-    f.print(add);
-    f.close();
-  }
-}
-
 static void saveConfigValue(const String& key, const String& value) {
   // rewrite the file, replacing (or appending) one key - other lines stay as they are
   String out;
@@ -676,7 +646,6 @@ void setup() {
       saveConfigValue("auto_reconnect", "1");
       saveConfigValue("reconnect_delay", "15");
     }
-    addMissingConfigKeys();
     auth.load();
   } else {
     showMessage("MCBot", "Brak karty SD - ustawienia nie", "zostana zapamietane.", "", "Enter = dalej");

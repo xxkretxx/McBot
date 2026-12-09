@@ -81,8 +81,6 @@ server.on('playerJoin', (client) => {
   client.write('custom_payload', { channel: 'test:big', data: crypto.randomBytes(120000) })
   // a medium, compressible one (goes through inflate)
   client.write('custom_payload', { channel: 'test:mid', data: Buffer.alloc(30000, 7) })
-  // flood like chunks/entities on a real server: ~3 MB of big packets
-  for (let i = 0; i < 60; i++) client.write('custom_payload', { channel: 'test:flood', data: crypto.randomBytes(50000) })
   client.write('system_chat', { content: txtExtra('Witaj na ', 'RGMC (test)'), isActionBar: false })
   client.write('keep_alive', { keepAliveId: 42n })
   const ka = setInterval(() => client.write('keep_alive', { keepAliveId: BigInt(Date.now()) }), 3000)
