@@ -178,6 +178,11 @@ void Bot::loop() {
       stop(conn_.lastError());
       return;
     }
+    if (conn_.bigSkippedId >= 0) {
+      addLog("Pominieto za duza paczke 0x" + std::to_string(conn_.bigSkippedId) + " (" +
+             std::to_string(conn_.bigSkippedLen / 1024) + " KB) - brak RAM");
+      conn_.bigSkippedId = -1;
+    }
     if (r == 0) break;
     lastRx_ = nowMs();
     Reader rd(pdata, plen);
@@ -592,6 +597,11 @@ void Bot::handlePlay(int id, Reader& r) {
       std::string msg = nbtReadText(r);
       bool actionBar = r.boolean();
       if (!actionBar) addLog(msg);
+      // Server answered "Oferty Pracy" in chat but the GUI may not follow - if no window in 2.5 s, retry
+      if (step == Step::WaitJobs && lowerAscii(msg).find("oferty pracy") != std::string::npos) {
+        uint32_t soon = nowMs() + 2500;
+        if (!deadline_ || (int32_t)(deadline_ - soon) > 0) deadline_ = soon;
+      }
       break;
     }
     case P::C_START_CONFIG: {
@@ -851,9 +861,9 @@ void Bot::scriptTick(uint32_t now) {
       break;
     case Step::WaitJobs:
       if (timedOut) {
-        if (++retries_ <= 2) {
+        if (++retries_ <= 5) {  // the GUI sometimes doesn't open - just try again soon
           sendCommand(cfg.command);
-          setStep(Step::WaitJobs, 10000);
+          setStep(Step::WaitJobs, 8000);
         } else {
           retryJobs(30000, "Nie otworzyly sie oferty");
         }

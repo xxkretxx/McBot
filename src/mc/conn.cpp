@@ -2,6 +2,7 @@
 
 #include <errno.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 #include <unistd.h>
 
@@ -90,6 +91,10 @@ bool Conn::connectTo(const std::string& host, uint16_t port, std::string& err, i
 }
 
 void Conn::close() {
+  if (bigBuf_) {
+    free(bigBuf_);
+    bigBuf_ = nullptr;
+  }
   if (fd_ >= 0) ::close(fd_);
   fd_ = -1;
 }
@@ -189,6 +194,10 @@ bool Conn::fillBuffer(int timeoutMs) {
 }
 
 int Conn::poll(const uint8_t*& out, size_t& outLen, int timeoutMs) {
+  if (bigBuf_) {  // previous big packet has been handled by now
+    free(bigBuf_);
+    bigBuf_ = nullptr;
+  }
   if (fd_ < 0) return -1;
   for (int round = 0; round < 2; round++) {
     // Try to parse a frame from what we have.
@@ -227,13 +236,25 @@ int Conn::poll(const uint8_t*& out, size_t& outLen, int timeoutMs) {
           if (pr < 1) { err_ = "Blad dekompresji"; close(); return -1; }
           Reader idr(pre, (size_t)pr);
           int pid = idr.varint();
-          if ((size_t)dataLen > MAX_UNCOMPRESSED || (want && !idr.err && !want(pid, (size_t)dataLen))) {
+          if (want && !idr.err && !want(pid, (size_t)dataLen)) {
             skippedPackets++;
             continue;
           }
-          int r = zlibInflate(body + br.pos, (size_t)len - br.pos, g_pkt, (size_t)dataLen);
+          uint8_t* dst = g_pkt;
+          if ((size_t)dataLen > MAX_UNCOMPRESSED) {
+            // a packet we need but bigger than the static buffer (GUI with lots of lore): borrow RAM for it
+            if ((size_t)dataLen <= 160 * 1024) bigBuf_ = (uint8_t*)malloc((size_t)dataLen);
+            if (!bigBuf_) {
+              skippedPackets++;
+              bigSkippedId = pid;
+              bigSkippedLen = (size_t)dataLen;
+              continue;
+            }
+            dst = bigBuf_;
+          }
+          int r = zlibInflate(body + br.pos, (size_t)len - br.pos, dst, (size_t)dataLen);
           if (r != dataLen) { err_ = "Blad dekompresji"; close(); return -1; }
-          out = g_pkt;
+          out = dst;
           outLen = (size_t)dataLen;
         }
       } else {

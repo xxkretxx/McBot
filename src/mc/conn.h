@@ -27,6 +27,8 @@ class Conn {
   void enableEncryption(const uint8_t key[16]);
   const std::string& lastError() const { return err_; }
   uint32_t skippedPackets = 0;
+  int bigSkippedId = -1;        // last WANTED packet dropped because it was too big (for the log)
+  size_t bigSkippedLen = 0;
   // Decides if a (big) packet is worth decompressing. Unwanted ones are dropped after peeking at the id.
   std::function<bool(int id, size_t len)> want;
 
@@ -38,6 +40,7 @@ class Conn {
   Cfb8 encOut_, encIn_;
   size_t rlen_ = 0;  // bytes in the (static) receive buffer
   size_t rpos_ = 0;
+  uint8_t* bigBuf_ = nullptr;  // temporary buffer for a big wanted packet (e.g. a GUI with many items)
   size_t skip_ = 0;  // bytes of an oversized frame still to discard
   std::string err_;
 };

@@ -101,9 +101,18 @@ server.on('playerJoin', (client) => {
   })
   client.on('chat_command', (p) => {
     console.log('COMMAND ' + p.command)
+    if (p.command === 'dzialka praca' && client.stage === 'survival' && !client.guiFailedOnce) {
+      // like the real server sometimes: only a chat line, no GUI
+      client.guiFailedOnce = true
+      client.write('system_chat', { content: txt('Oferty Pracy'), isActionBar: false })
+      console.log('GUI_NOT_OPENED')
+      return
+    }
     if (p.command === 'dzialka praca' && client.stage === 'survival') {
       const s = new Array(36).fill(EMPTY)
-      for (let i = 0; i < 18; i++) s[i] = item(i % 2 ? 'lime_wool' : 'red_wool', 'Praca #' + (i + 1), [i % 2 ? 'Wolna' : 'Zajeta', 'Zarobek: ' + (i * 10) + '$'])
+      // lots of lore like on the real server -> window_items is > 32 KB after decompression
+      const bigLore = (i) => [i % 2 ? 'Wolna' : 'Zajeta', 'Zarobek: ' + (i * 10) + '$'].concat(Array.from({ length: 30 }, (_, k) => 'Linijka opisu oferty pracy numer ' + k + ' - wymagania i nagrody'))
+      for (let i = 0; i < 18; i++) s[i] = item(i % 2 ? 'lime_wool' : 'red_wool', 'Praca #' + (i + 1), bigLore(i))
       for (let i = 27; i < 36; i++) s[i] = item('gray_stained_glass_pane', ' ')
       s[31] = item('paper', 'Informacje')
       openWindow(client, 3, '⭐ Oferty Pracy', s)
