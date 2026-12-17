@@ -27,6 +27,7 @@ class Conn {
   void enableEncryption(const uint8_t key[16]);
   const std::string& lastError() const { return err_; }
   uint32_t skippedPackets = 0;
+  bool truncated = false;       // last returned packet was cut to fit in RAM
   int bigSkippedId = -1;        // last WANTED packet dropped because it was too big (for the log)
   size_t bigSkippedLen = 0;
   // Decides if a (big) packet is worth decompressing. Unwanted ones are dropped after peeking at the id.

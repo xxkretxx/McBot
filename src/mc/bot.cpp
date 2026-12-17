@@ -179,8 +179,8 @@ void Bot::loop() {
       return;
     }
     if (conn_.bigSkippedId >= 0) {
-      addLog("Pominieto za duza paczke 0x" + std::to_string(conn_.bigSkippedId) + " (" +
-             std::to_string(conn_.bigSkippedLen / 1024) + " KB) - brak RAM");
+      addLog("Duza paczka id " + std::to_string(conn_.bigSkippedId) + " (" + std::to_string(conn_.bigSkippedLen / 1024) +
+             " KB) - czytam tylko poczatek");
       conn_.bigSkippedId = -1;
     }
     if (r == 0) break;

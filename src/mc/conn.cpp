@@ -198,6 +198,7 @@ int Conn::poll(const uint8_t*& out, size_t& outLen, int timeoutMs) {
     free(bigBuf_);
     bigBuf_ = nullptr;
   }
+  truncated = false;
   if (fd_ < 0) return -1;
   for (int round = 0; round < 2; round++) {
     // Try to parse a frame from what we have.
@@ -243,19 +244,24 @@ int Conn::poll(const uint8_t*& out, size_t& outLen, int timeoutMs) {
           uint8_t* dst = g_pkt;
           if ((size_t)dataLen > MAX_UNCOMPRESSED) {
             // a packet we need but bigger than the static buffer (GUI with lots of lore): borrow RAM for it
+#ifndef CONN_NO_BIGBUF
             if ((size_t)dataLen <= 160 * 1024) bigBuf_ = (uint8_t*)malloc((size_t)dataLen);
-            if (!bigBuf_) {
-              skippedPackets++;
-              bigSkippedId = pid;
-              bigSkippedLen = (size_t)dataLen;
-              continue;
-            }
-            dst = bigBuf_;
+#endif
+            if (bigBuf_) dst = bigBuf_;
           }
-          int r = zlibInflate(body + br.pos, (size_t)len - br.pos, dst, (size_t)dataLen);
-          if (r != dataLen) { err_ = "Blad dekompresji"; close(); return -1; }
+          size_t cap = (dst == g_pkt && (size_t)dataLen > MAX_UNCOMPRESSED) ? MAX_UNCOMPRESSED : (size_t)dataLen;
+          int r = zlibInflate(body + br.pos, (size_t)len - br.pos, dst, cap);
+          if (r != (int)cap) { err_ = "Blad dekompresji"; close(); return -1; }
+          if (cap < (size_t)dataLen) {
+            // No RAM for the whole packet: keep only its beginning. For a GUI that's the container slots
+            // (the job offers); the player's own inventory at the end is not needed.
+            truncated = true;
+            bigSkippedId = pid;
+            bigSkippedLen = (size_t)dataLen;
+          }
           out = dst;
-          outLen = (size_t)dataLen;
+          outLen = cap;
+          return 1;
         }
       } else {
         out = body;
